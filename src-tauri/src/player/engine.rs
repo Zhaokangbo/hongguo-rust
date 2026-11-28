@@ -4,7 +4,7 @@ use super::source::MediaSource;
 use super::state::Failure;
 use super::tracks::{safe_track_label, track_available, MediaTrack, TrackKind, TrackList};
 use libmpv2::{events::Event, mpv_end_file_reason, Mpv};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 const LOCAL_VIDEO_EXTS: &[&str] = &["mp4", "mkv", "mov", "m4v", "webm", "avi", "flv", "ts"];
@@ -137,11 +137,7 @@ fn optional_mpv_diagnostic_path(session: u64) -> Option<String> {
     if std::env::var("HONGGUORUST_MPV_DEBUG").ok().as_deref() != Some("1") {
         return None;
     }
-    let root = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("HongGuoRust")
-        .join("logs");
+    let root = crate::platform::app_data_dir_or_temp().join("logs");
     if std::fs::create_dir_all(&root).is_err() {
         return None;
     }
@@ -195,7 +191,11 @@ impl Engine {
                 init.set_option("log-file", path)?;
                 init.set_option("msg-level", "all=v")?;
             }
-            init.set_option("wid", host as i64)?;
+            if host != 0 {
+                init.set_option("wid", host as i64)?;
+            } else {
+                init.set_option("force-window", "yes")?;
+            }
             init.set_option("load-scripts", false)?;
             init.set_option("ytdl", false)?;
             init.set_option("demuxer", "lavf")?;
@@ -214,7 +214,12 @@ impl Engine {
             }
             init.set_option("sub-auto", "no")?;
             init.set_option("audio-file-auto", "no")?;
+            #[cfg(windows)]
             init.set_option("vo", "gpu-next,gpu,direct3d")?;
+            #[cfg(target_os = "macos")]
+            init.set_option("vo", "gpu-next,gpu")?;
+            #[cfg(target_os = "linux")]
+            init.set_option("vo", "gpu-next,gpu,x11")?;
             Ok(())
         })
         .map_err(|e| native_error("initialize", e))?;

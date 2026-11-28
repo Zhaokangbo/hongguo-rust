@@ -3,12 +3,8 @@
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Write;
-use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use windows_sys::Win32::Storage::FileSystem::{
-    MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-};
 
 const SCHEMA: u32 = 1;
 const MAX_SETTINGS_BYTES: u64 = 16 * 1024;
@@ -80,15 +76,8 @@ fn write_preferences(path: &Path, preferences: PlayerPreferences) -> Result<(), 
     file.write_all(&bytes).map_err(|e| e.to_string())?;
     file.sync_all().map_err(|e| e.to_string())?;
     drop(file);
-    let src: Vec<u16> = pending.as_os_str().encode_wide().chain(Some(0)).collect();
-    let dst: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
-    if unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), flags) } == 0 {
-        return Err(format!(
-            "无法安全保存播放器设置：{}",
-            std::io::Error::last_os_error()
-        ));
-    }
+    crate::platform::atomic_replace(&pending, path)
+        .map_err(|e| format!("无法安全保存播放器设置：{e}"))?;
     Ok(())
 }
 
@@ -100,15 +89,14 @@ pub struct PreferencesStore {
 
 impl PreferencesStore {
     pub fn new() -> Self {
-        let location = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .map(|root| root.join("HongGuoRust").join("player-settings.json"));
+        let location =
+            crate::platform::app_data_dir().map(|root| root.join("player-settings.json"));
         match location {
             Some(path) => Self::from_path(path),
             None => Self {
                 path: PathBuf::new(),
                 value: Mutex::new(PlayerPreferences::default()),
-                load_error: Some("找不到 LOCALAPPDATA，无法保存播放器设置".into()),
+                load_error: Some("找不到应用数据目录，无法保存播放器设置".into()),
             },
         }
     }

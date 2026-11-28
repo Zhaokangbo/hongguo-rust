@@ -2,18 +2,18 @@
 
 # HongGuoRust (`hongguo-rust`)
 
-**红果短剧 Windows 电脑版开源桌面客户端 · Hongguo Short Drama Desktop Player**
+**红果短剧跨平台开源桌面客户端 · Hongguo Short Drama Desktop Player (Windows / macOS / Linux)**
 
-基于 **Rust + Tauri 2 + libmpv** 原生构建 — 免安卓模拟器 · 1080P 高清 · 原站滚动弹幕 · 官方扫码双向同步 · WebDAV / 本地暗黑影院
+基于 **Rust + Tauri 2 + libmpv** 原生构建 — 全平台桌面端 · 免安卓模拟器 · 1080P 高清 · 原站滚动弹幕 · 官方扫码双向同步 · WebDAV / 本地暗黑影院
 
 [![Latest Release](https://img.shields.io/github/v/release/Zhaokangbo/hongguo-rust?style=flat-square&color=e50914&label=最新版本)](https://github.com/Zhaokangbo/hongguo-rust/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Zhaokangbo/hongguo-rust/total?style=flat-square&color=2ea44f&label=累计下载)](https://github.com/Zhaokangbo/hongguo-rust/releases)
 [![Stars](https://img.shields.io/github/stars/Zhaokangbo/hongguo-rust?style=flat-square&color=f59e0b&label=Stars)](https://github.com/Zhaokangbo/hongguo-rust/stargazers)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square)](https://github.com/Zhaokangbo/hongguo-rust/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6?style=flat-square)](https://github.com/Zhaokangbo/hongguo-rust/releases/latest)
 [![Tech](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%202%20%2B%20libmpv-orange?style=flat-square)](#技术架构与工程亮点)
 [![License](https://img.shields.io/github/license/Zhaokangbo/hongguo-rust?style=flat-square&label=License)](LICENSE)
 
-[**立即下载安装版 / 绿色版**](https://github.com/Zhaokangbo/hongguo-rust/releases/latest) · [**界面预览**](#界面预览) · [**核心功能**](#核心功能v032) · [**技术亮点**](#技术架构与工程亮点) · [**常见问题**](#常见问题-faq) · [**本地构建**](#windows-本地开发与构建)
+[**立即下载全平台安装包**](https://github.com/Zhaokangbo/hongguo-rust/releases/latest) · [**界面预览**](#界面预览) · [**核心功能**](#核心功能v040) · [**技术亮点**](#技术架构与工程亮点) · [**常见问题**](#常见问题-faq) · [**本地构建**](#本地开发与构建)
 
 </div>
 
@@ -21,27 +21,35 @@
 
 ## 为什么选择 HongGuoRust？
 
-**HongGuoRust（hongguo-rust）** 是一款专为 **Windows 10/11 x64** 打造的开源红果短剧 PC 客户端与多源暗黑影院播放器。相比安卓模拟器或臃肿的 Electron 套壳应用，它直接以 **Rust + Tauri 2 + 原生 `libmpv`** 驱动：
+**HongGuoRust（hongguo-rust）** 是一款支持 **Windows 10/11 (x64)、macOS (Apple Silicon & Intel)、Linux (x64)** 的开源红果短剧跨平台桌面客户端与多源暗黑影院播放器。相比安卓模拟器或臃肿的 Electron 套壳应用，它直接以 **Rust + Tauri 2 + 原生 `libmpv`** 驱动：
 
-- **免模拟器，原生轻量流畅**：直接运行于 Windows 桌面，原生 `libmpv` 硬解渲染，拒绝卡顿与高内存占用，安装或解压即用。
+- **免模拟器，原生轻量流畅**：直接运行于桌面系统，原生 `libmpv` 硬解渲染，拒绝卡顿与高内存占用，安装或解压即用。
 - **1080P 高清 + 原站实时弹幕**：自动优选最高兼容清晰度（支持 1080P / 720P / 540P / 480P / 360P 秒切续播），内置 8 轨道平滑滚动原站弹幕，支持开关与透明度调节。
-- **官方红果 App 扫码登录，手机电脑无缝接力**：支持手机端「红果免费短剧」App 扫一扫登录，双向同步 **云端追剧收藏、观看历史进度与 App 预约片单**；登录态使用 Windows 原生 DPAPI 加密保护。
-- **Netflix 暗黑影院界面**：原生 Windows 暗色标题栏、焦点大图（Hero Billboard）、横向海报轨道、进度条悬停实时缩略图预览、倍速/多音轨/字幕/右侧选集抽屉与完整快捷键。
-- **不止看红果短剧**：同时原生接入 **WebDAV 媒体库（Alist / OpenList / 飞牛 NAS / 群晖 / Nextcloud / rclone）**、远程/本地 JSON 片单，以及 **本地视频右键「打开方式」** 直接播放。
+- **官方红果 App 扫码登录，手机电脑无缝接力**：支持手机端「红果免费短剧」App 扫一扫登录，双向同步 **云端追剧收藏、观看历史进度与 App 预约片单**；登录态在 Windows 使用系统原生 DPAPI 加密，在 macOS / Linux 使用本机隔离密钥 + AES-128-CBC + SHA-512 认证加密与 `0600` 权限保护。
+- **Netflix 暗黑影院界面**：暗色标题栏、焦点大图（Hero Billboard）、横向海报轨道、进度条悬停实时缩略图预览、倍速/多音轨/字幕/右侧选集抽屉与完整快捷键。
+- **不止看红果短剧**：同时原生接入 **WebDAV 媒体库（Alist / OpenList / 飞牛 NAS / 群晖 / Nextcloud / rclone）**、远程/本地 JSON 片单，以及 **本地视频直接打开播放**。
 
 ---
 
-## 立即下载与安装（Windows 10/11 x64）
+## 立即下载与安装（Windows / macOS / Linux）
 
-前往 [**GitHub Releases**](https://github.com/Zhaokangbo/hongguo-rust/releases/latest) 下载由 GitHub Actions 自动编译发布的最新版本。安装包与绿色版**均已内置 `libmpv-2.dll` 与 `vulkan-1.dll` 运行时**，无需额外配置解码器：
+前往 [**GitHub Releases**](https://github.com/Zhaokangbo/hongguo-rust/releases/latest) 下载由 GitHub Actions 自动编译发布的最新版本：
 
-| 版本类型 | 文件名格式 | 特点与适用场景 |
+| 平台与架构 | 文件名格式 | 特点与说明 |
 | :--- | :--- | :--- |
-| **安装版（推荐）** | `HongGuoRust-*-windows-x64-setup.exe` | 双击一键安装，自动创建开始菜单快捷方式并注册视频文件右键「打开方式」关联 |
-| **绿色便携版** | `HongGuoRust-*-windows-x64-portable.zip` | 免安装，解压后直接双击 `hongguorust.exe` 运行 |
-| **校验文件** | `SHA256SUMS.txt` | 提供所有发布包的 SHA-256 哈希，便于核验文件完整性 |
+| **Windows x64 安装版（推荐）** | `HongGuoRust-*-windows-x64-setup.exe` | 已内置 `libmpv-2.dll` 与 `vulkan-1.dll`，一键安装并注册右键「打开方式」 |
+| **Windows x64 绿色便携版** | `HongGuoRust-*-windows-x64-portable.zip` | 免安装，内置运行时，解压后双击 `hongguorust.exe` 即可运行 |
+| **macOS Apple Silicon (M1–M4)** | `HongGuoRust-*-macos-arm64.dmg` | 已打包 `libmpv` 及全部依赖框架，拖入「应用程序」即可运行 |
+| **macOS Intel (x64)** | `HongGuoRust-*-macos-x64.dmg` | 适用于 Intel 芯片 Mac，已打包 `libmpv` 及全部依赖框架 |
+| **Linux x64 Debian / Ubuntu** | `HongGuoRust-*-linux-x64.deb` | 标准 `.deb` 安装包，适配 Ubuntu 24.04+ / Debian 12+（依赖 `libmpv2` 与 `webkit2gtk-4.1`） |
+| **Linux x64 便携版** | `HongGuoRust-*-linux-x64.AppImage` | 赋予可执行权限（`chmod +x`）即可跨发行版运行 |
+| **校验文件** | `SHA256SUMS.txt` | 提供所有平台发布包的 SHA-256 哈希，便于核验完整性 |
 
-> **提示**：应用首次运行时，若系统尚未安装 Microsoft Edge WebView2 Runtime，安装程序会自动引导补装。
+> **macOS 首次启动提示**：个人开源项目未使用商业 Apple Developer ID 公证，首次打开若提示「无法验证开发者」或「已损坏」，请在访达中**右键应用 → 打开**，或在终端执行：
+> ```bash
+> xattr -cr /Applications/HongGuoRust.app
+> ```
+> **Windows 首次启动提示**：若系统尚未安装 Microsoft Edge WebView2 Runtime，安装程序会自动引导补装。
 
 ---
 
@@ -58,7 +66,7 @@
 
 ---
 
-## 核心功能（v0.3.2）
+## 核心功能（v0.4.0）
 
 ### 1. 红果短剧片库与高清播放
 - **海量片库与全站搜索**：支持片库多页渐进加载（触底自动加载与「加载更多」，覆盖 34 页 / 800 部推荐短剧）以及关键词多页搜索与 App 接口兜底。
@@ -131,20 +139,22 @@
 <details>
 <summary><strong>Q3：支持 macOS 或 Linux 吗？</strong></summary>
 
-目前聚焦 **Windows 10/11 x64** 原生体验与稳定性（含 DPAPI 凭据加密与 Win32 叠加窗控制）。欢迎社区提交 PR 或在 [Issues](https://github.com/Zhaokangbo/hongguo-rust/issues) 中讨论跨平台适配需求。
+支持！自 **v0.4.0** 起，每次发版都会通过 GitHub Actions 自动产出 **Windows x64（`.exe` / `.zip`）**、**macOS Apple Silicon & Intel（`.dmg`）** 与 **Linux x64（`.deb` / `.AppImage`）** 全平台安装包。
 
 </details>
 
 <details>
-<summary><strong>Q4：为什么下载时浏览器或 Windows Defender 可能提示风险？</strong></summary>
+<summary><strong>Q4：为什么下载时浏览器、Windows Defender 或 macOS 可能提示风险？</strong></summary>
 
-个人开源项目未购买商业 EV 代码签名证书，Windows SmartScreen 首次遇到新版本 EXE 可能会出现拦截提示。所有发布包均由本仓库公开的 [GitHub Actions 工作流](.github/workflows/release.yml) 从源码自动编译生成，并附带 `SHA256SUMS.txt` 供核验；你也可以按下方步骤自行从源码编译。
+个人开源项目未购买商业 EV / Apple Developer ID 代码签名证书，Windows SmartScreen 或 macOS Gatekeeper 首次遇到新版本可能会弹出拦截提示。所有发布包均由本仓库公开的 [GitHub Actions 工作流](.github/workflows/release.yml) 从源码自动编译生成，并附带 `SHA256SUMS.txt` 供核验；你也可以按下方步骤自行从源码编译。
 
 </details>
 
 ---
 
-## Windows 本地开发与构建
+## 本地开发与构建
+
+### Windows (x64)
 
 环境要求：Visual Studio 2022（C++ 桌面开发工具与 Windows SDK）、Rust stable MSVC x64、Node.js 22.12+ / 24 LTS、WebView2 Runtime。
 
@@ -170,6 +180,27 @@ npm.cmd install --prefix .\scripts\hg2a-sdk --ignore-scripts
 cargo tauri build --no-bundle -- --locked
 Copy-Item "$native\libmpv-2.dll" .\src-tauri\target\release\ -Force
 .\src-tauri\target\release\hongguorust.exe
+```
+
+### macOS (Apple Silicon / Intel)
+
+```bash
+brew install mpv dylibbundler
+cargo install tauri-cli --version 2.11.4 --locked
+npm ci
+export RUSTFLAGS="-L $(brew --prefix mpv)/lib -L $(brew --prefix)/lib"
+cargo tauri dev
+```
+
+### Linux (Ubuntu 24.04 / Debian 12+)
+
+```bash
+sudo apt-get update && sudo apt-get install -y \
+  libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+  patchelf libmpv-dev libgtk-3-dev pkg-config file
+cargo install tauri-cli --version 2.11.4 --locked
+npm ci
+cargo tauri dev
 ```
 
 ---

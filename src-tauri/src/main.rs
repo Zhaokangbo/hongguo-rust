@@ -4,6 +4,7 @@ mod account;
 mod catalog;
 mod commands;
 mod local_library;
+mod platform;
 mod player;
 
 use account::AccountService;
@@ -58,13 +59,7 @@ fn extract_startup_media() -> Option<PathBuf> {
 fn main() {
     let dir = std::env::var_os("HONGGUORUST_LOG_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::var_os("LOCALAPPDATA")
-                .map(PathBuf::from)
-                .unwrap_or_else(std::env::temp_dir)
-                .join("HongGuoRust")
-                .join("logs")
-        });
+        .unwrap_or_else(|| platform::app_data_dir_or_temp().join("logs"));
     let logger = tracing_subscriber::fmt()
         .with_ansi(false)
         .with_target(false);
@@ -152,8 +147,11 @@ fn main() {
                     }
                 }
                 WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
-                    if let (Some(host), Ok(hwnd)) = (win.try_state::<VideoHost>(), win.hwnd()) {
-                        window::layout(hwnd.0, host.0);
+                    if let (Some(host), Some(main)) = (
+                        win.try_state::<VideoHost>(),
+                        win.get_webview_window(overlay::MAIN),
+                    ) {
+                        window::layout_for_window(&main, host.0);
                     }
                     if let (Some(ui), Some(main)) = (
                         win.try_state::<overlay::PlayerUi>(),
@@ -174,8 +172,9 @@ fn main() {
                             let requested = Instant::now();
                             let win = win.clone();
                             tauri::async_runtime::spawn_blocking(move || {
-                                if let Ok(hwnd) = win.hwnd() {
-                                    win.state::<window::Picker>().shutdown(hwnd.0 as isize);
+                                if let Some(main) = win.get_webview_window(overlay::MAIN) {
+                                    let owner = window::owner_handle(&main);
+                                    win.state::<window::Picker>().shutdown(owner);
                                 }
                                 if win.state::<PlayerService>().join().is_err() {
                                     tracing::error!("player worker panicked");

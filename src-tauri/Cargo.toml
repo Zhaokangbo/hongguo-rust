@@ -1,6 +1,6 @@
 [package]
 name = "hongguorust"
-version = "0.3.2"
+version = "0.4.0"
 edition = "2021"
 license = "GPL-3.0-only"
 
@@ -12,11 +12,21 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["macos-private-api"] }
+libmpv2 = { version = "=7.0.1", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-libmpv2 = { version = "=7.0.1", default-features = false }
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_UI_Controls_Dialogs", "Win32_Graphics_Gdi", "Win32_System_SystemInformation", "Win32_Storage_FileSystem"] }
+
+[target.'cfg(not(windows))'.dependencies]
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+rfd = { version = "0.15", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rfd = { version = "0.15", default-features = false, features = ["gtk3"] }
 
 
 [features]

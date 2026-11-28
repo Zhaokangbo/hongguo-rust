@@ -445,11 +445,7 @@ pub struct PosterCache {
 
 impl PosterCache {
     pub fn new() -> Self {
-        let dir = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("HongGuoRust")
-            .join("thumbnails");
+        let dir = crate::platform::app_data_dir_or_temp().join("thumbnails");
         let _ = fs::create_dir_all(&dir);
         Self {
             dir,

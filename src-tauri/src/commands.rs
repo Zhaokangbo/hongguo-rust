@@ -77,7 +77,7 @@ pub fn open_startup_media(
 
 #[tauri::command]
 pub async fn open_local(window: WebviewWindow) -> Result<Option<u64>, String> {
-    let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    let owner = window::owner_handle(&window);
     tauri::async_runtime::spawn_blocking(move || {
         window
             .state::<window::Picker>()
@@ -165,9 +165,7 @@ pub fn set_fullscreen(
         .ok_or("Missing main window")?;
     main.set_fullscreen(fullscreen)
         .map_err(|error| error.to_string())?;
-    if let Ok(hwnd) = main.hwnd() {
-        window::layout(hwnd.0, host.0);
-    }
+    window::layout_for_window(&main, host.0);
     if ui.is_active() {
         overlay::sync(&main);
     }
@@ -531,7 +529,7 @@ pub async fn catalog_recently_watched(
 
 #[tauri::command]
 pub async fn catalog_import_manifest(window: WebviewWindow) -> Result<Option<usize>, String> {
-    let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    let owner = window::owner_handle(&window);
     tauri::async_runtime::spawn_blocking(move || {
         window
             .state::<window::Picker>()
@@ -792,7 +790,7 @@ pub fn library_list(library: State<'_, Arc<LocalLibrary>>) -> Result<Vec<LocalMe
 
 #[tauri::command]
 pub async fn library_add_local(window: WebviewWindow) -> Result<Option<LocalMedia>, String> {
-    let owner = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+    let owner = window::owner_handle(&window);
     tauri::async_runtime::spawn_blocking(move || {
         window
             .state::<window::Picker>()

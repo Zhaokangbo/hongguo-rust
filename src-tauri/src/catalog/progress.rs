@@ -5,13 +5,9 @@ use std::collections::hash_map::DefaultHasher;
 use std::fs::{self, File};
 use std::hash::{Hash, Hasher};
 use std::io::Write;
-use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::Storage::FileSystem::{
-    MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-};
 
 const SCHEMA: u32 = 1;
 const MAX_ITEMS: usize = 5_000;
@@ -141,32 +137,15 @@ fn write_data(path: &Path, data: &ProgressData) -> Result<(), String> {
     file.write_all(&bytes).map_err(|e| e.to_string())?;
     file.sync_all().map_err(|e| e.to_string())?;
     drop(file);
-    let src: Vec<u16> = pending.as_os_str().encode_wide().chain(Some(0)).collect();
-    let dst: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    if unsafe {
-        MoveFileExW(
-            src.as_ptr(),
-            dst.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        return Err(format!(
-            "保存剧集历史失败：{}",
-            std::io::Error::last_os_error()
-        ));
-    }
+    crate::platform::atomic_replace(&pending, path)
+        .map_err(|e| format!("保存剧集历史失败：{e}"))?;
     Ok(())
 }
 
 impl ProviderProgressStore {
     pub fn new() -> Self {
-        match std::env::var_os("LOCALAPPDATA") {
-            Some(root) => Self::from_path(
-                PathBuf::from(root)
-                    .join("HongGuoRust")
-                    .join("provider-progress.json"),
-            ),
+        match crate::platform::app_data_dir() {
+            Some(root) => Self::from_path(root.join("provider-progress.json")),
             None => Self {
                 path: PathBuf::new(),
                 state: Mutex::new(ProgressData::default()),
