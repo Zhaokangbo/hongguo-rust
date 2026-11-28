@@ -148,7 +148,8 @@ jobs:
           chmod +x "$CLI_BIN"
           dirname "$CLI_BIN" >> "$GITHUB_PATH"
 
-      - name: Install libmpv and dylibbundler via Homebrew
+      - name: Install libmpv and dylibbundler via Homebrew (arm64)
+        if: matrix.arch_label == 'arm64'
         run: |
           brew update
           brew install mpv dylibbundler
@@ -159,6 +160,21 @@ jobs:
           echo "PKG_CONFIG_PATH=$MPV_PREFIX/lib/pkgconfig:$BREW_PREFIX/lib/pkgconfig" >> "$GITHUB_ENV"
           echo "RUSTFLAGS=-L $MPV_PREFIX/lib -L $BREW_PREFIX/lib" >> "$GITHUB_ENV"
           echo "DYLD_FALLBACK_LIBRARY_PATH=$MPV_PREFIX/lib:$BREW_PREFIX/lib" >> "$GITHUB_ENV"
+
+      - name: Download prebuilt x86_64 libmpv dylibs (Intel)
+        if: matrix.arch_label == 'x64'
+        run: |
+          MPV_LIB_DIR="$RUNNER_TEMP/mpv-x86_64-libs"
+          mkdir -p "$MPV_LIB_DIR"
+          BASE_URL="https://iina.io/dylibs/x86_64"
+          curl -fsSL "$BASE_URL/filelist.txt" -o "$RUNNER_TEMP/filelist.txt"
+          xargs -n 1 -P 8 -I {} curl -fsSL "$BASE_URL/{}" -o "$MPV_LIB_DIR/{}" < "$RUNNER_TEMP/filelist.txt"
+          ln -sf libmpv.2.dylib "$MPV_LIB_DIR/libmpv.dylib"
+          ls -lh "$MPV_LIB_DIR/libmpv"*
+          echo "MPV_LIB_DIR=$MPV_LIB_DIR" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-L $MPV_LIB_DIR -C link-arg=-Wl,-rpath,@executable_path/../Frameworks" >> "$GITHUB_ENV"
+          echo "DYLD_LIBRARY_PATH=$MPV_LIB_DIR" >> "$GITHUB_ENV"
+          echo "DYLD_FALLBACK_LIBRARY_PATH=$MPV_LIB_DIR" >> "$GITHUB_ENV"
 
       - name: Install optional community cover codecs for frontend test suite
         run: npm install --prefix scripts/hg2a-sdk --ignore-scripts --no-audit --no-fund
@@ -179,14 +195,23 @@ jobs:
           APP_BIN="$(find "$APP_PATH/Contents/MacOS" -maxdepth 1 -type f | head -n 1)"
           test -n "$APP_BIN"
 
-          # Bundle libmpv and all its Homebrew dylib dependencies into Contents/Frameworks
-          dylibbundler -od -b \
-            -x "$APP_BIN" \
-            -d "$APP_PATH/Contents/Frameworks/" \
-            -p "@executable_path/../Frameworks/" \
-            -s "$MPV_LIB_DIR" \
-            -s "$BREW_LIB_DIR"
+          if [ "${{ matrix.arch_label }}" = "arm64" ]; then
+            # Bundle libmpv and all its Homebrew dylib dependencies into Contents/Frameworks
+            dylibbundler -od -b \
+              -x "$APP_BIN" \
+              -d "$APP_PATH/Contents/Frameworks/" \
+              -p "@executable_path/../Frameworks/" \
+              -s "$MPV_LIB_DIR" \
+              -s "$BREW_LIB_DIR"
+          else
+            # Copy prebuilt relocatable x86_64 libmpv dylibs directly into Contents/Frameworks
+            mkdir -p "$APP_PATH/Contents/Frameworks"
+            cp -a "$MPV_LIB_DIR/"*.dylib "$APP_PATH/Contents/Frameworks/"
+            install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP_BIN" 2>/dev/null || true
+          fi
 
+          otool -L "$APP_BIN"
+          otool -L "$APP_PATH/Contents/Frameworks/libmpv.2.dylib"
           codesign --force --deep --sign - "$APP_PATH"
 
           mkdir -p release-assets-macos "$RUNNER_TEMP/dmg-stage"
