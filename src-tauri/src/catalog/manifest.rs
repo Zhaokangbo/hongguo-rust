@@ -7,13 +7,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::Write;
-use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::Storage::FileSystem::{
-    MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-};
 
 const SCHEMA: u32 = 1;
 const MAX_BYTES: u64 = 512 * 1024;
@@ -231,21 +227,8 @@ fn persist_manifest(path: &Path, data: &ManifestData) -> Result<(), String> {
     file.write_all(&bytes).map_err(|e| e.to_string())?;
     file.sync_all().map_err(|e| e.to_string())?;
     drop(file);
-    let src: Vec<u16> = pending.as_os_str().encode_wide().chain(Some(0)).collect();
-    let dst: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    if unsafe {
-        MoveFileExW(
-            src.as_ptr(),
-            dst.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        return Err(format!(
-            "manifest_write: 无法保存清单：{}",
-            std::io::Error::last_os_error()
-        ));
-    }
+    crate::platform::atomic_replace(&pending, path)
+        .map_err(|e| format!("manifest_write: 无法保存清单：{e}"))?;
     Ok(())
 }
 
@@ -262,17 +245,13 @@ pub struct OwnedManifestStore {
 
 impl OwnedManifestStore {
     pub fn new() -> Self {
-        match std::env::var_os("LOCALAPPDATA") {
-            Some(root) => Self::from_path(
-                PathBuf::from(root)
-                    .join("HongGuoRust")
-                    .join("owned-manifest.json"),
-            ),
+        match crate::platform::app_data_dir() {
+            Some(root) => Self::from_path(root.join("owned-manifest.json")),
             None => Self {
                 path: PathBuf::new(),
                 state: Mutex::new(ManifestState {
                     data: ManifestData::empty(),
-                    load_error: Some("manifest_unavailable: 缺少 LOCALAPPDATA".into()),
+                    load_error: Some("manifest_unavailable: 缺少应用数据目录".into()),
                     subscription: SubscriptionMeta::default(),
                 }),
             },

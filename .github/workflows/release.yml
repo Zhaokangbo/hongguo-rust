@@ -1,13 +1,16 @@
-name: Windows Release Installer
+name: Multi-Platform Release
 
 on:
   push:
+    branches: [main]
     tags:
       - 'v*'
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v0.3.2; defaults to v<Cargo version>)'
+        description: 'Release tag (e.g. v0.4.0; defaults to v<Cargo version>)'
         required: false
         default: ''
 
@@ -19,7 +22,8 @@ permissions:
   contents: write
 
 jobs:
-  release-windows:
+  build-windows:
+    name: Build Windows (x64)
     runs-on: windows-2022
     timeout-minutes: 90
     steps:
@@ -64,7 +68,6 @@ jobs:
           New-Item -ItemType Directory -Force -Path 'src-tauri/resources' | Out-Null
           Copy-Item -LiteralPath $mpvDll -Destination 'src-tauri/resources/libmpv-2.dll' -Force
           Copy-Item -LiteralPath $vulkanDll -Destination 'src-tauri/resources/vulkan-1.dll' -Force
-          "NATIVE_RUNTIME=$native" >> $env:GITHUB_ENV
           "LIB=$native;$env:LIB" >> $env:GITHUB_ENV
           $native >> $env:GITHUB_PATH
 
@@ -82,28 +85,16 @@ jobs:
           cargo tauri build --config 'src-tauri/tauri.bundle.conf.json' --bundles nsis -- --locked
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-      - name: Stage release installer, portable archive and SHA256SUMS
+      - name: Stage Windows release assets
         run: |
           $manifest = Get-Content 'src-tauri/Cargo.toml' -Raw
           $version = [regex]::Match($manifest, '(?m)^version = "([^"]+)"').Groups[1].Value
           if (!$version) { throw 'Missing Cargo.toml version' }
 
-          $tag = ''
-          if ('${{ github.event_name }}' -eq 'workflow_dispatch' -and '${{ inputs.tag }}'.Trim()) {
-            $tag = '${{ inputs.tag }}'.Trim()
-          } elseif ('${{ github.ref_type }}' -eq 'tag') {
-            $tag = '${{ github.ref_name }}'
-          } else {
-            $tag = "v$version"
-          }
-          "RELEASE_TAG=$tag" >> $env:GITHUB_ENV
-          "APP_VERSION=$version" >> $env:GITHUB_ENV
-
-          $outDir = New-Item -ItemType Directory -Force -Path 'release-assets'
+          $outDir = New-Item -ItemType Directory -Force -Path 'release-assets-windows'
           $setups = @(Get-ChildItem 'src-tauri/target/release/bundle/nsis' -Filter '*-setup.exe' -File)
           if ($setups.Count -eq 0) { throw 'NSIS installer was not generated' }
-          $setupName = "HongGuoRust-$version-windows-x64-setup.exe"
-          Copy-Item -LiteralPath $setups[0].FullName -Destination (Join-Path $outDir.FullName $setupName) -Force
+          Copy-Item -LiteralPath $setups[0].FullName -Destination (Join-Path $outDir.FullName "HongGuoRust-$version-windows-x64-setup.exe") -Force
 
           $portableStage = New-Item -ItemType Directory -Force -Path (Join-Path $env:RUNNER_TEMP 'portable-stage')
           Copy-Item 'src-tauri/target/release/hongguorust.exe' -Destination $portableStage.FullName -Force
@@ -111,76 +102,275 @@ jobs:
           Copy-Item 'src-tauri/resources/vulkan-1.dll' -Destination $portableStage.FullName -Force
           Copy-Item 'docs/fixtures/open-cinema-manifest.json' -Destination $portableStage.FullName -Force
           Copy-Item 'LICENSE' -Destination $portableStage.FullName -Force
-          $zipName = "HongGuoRust-$version-windows-x64-portable.zip"
-          Compress-Archive -Path (Join-Path $portableStage.FullName '*') -DestinationPath (Join-Path $outDir.FullName $zipName) -Force
-
-          $hashes = foreach ($file in (Get-ChildItem $outDir.FullName -File | Sort-Object Name)) {
-            $h = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-            "$h  $($file.Name)"
-          }
-          $hashes | Set-Content -Encoding ascii (Join-Path $outDir.FullName 'SHA256SUMS.txt')
+          Compress-Archive -Path (Join-Path $portableStage.FullName '*') -DestinationPath (Join-Path $outDir.FullName "HongGuoRust-$version-windows-x64-portable.zip") -Force
           Get-ChildItem $outDir.FullName | Format-Table Name, Length -AutoSize
 
-      - name: Publish GitHub Release
-        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: assets-windows-x64
+          path: release-assets-windows/*
+          if-no-files-found: error
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch_label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            arch_label: arm64
+            cli_archive: cargo-tauri-aarch64-apple-darwin.zip
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            arch_label: x64
+            cli_archive: cargo-tauri-x86_64-apple-darwin.zip
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install Rust and rustfmt
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+          rustup target add ${{ matrix.target }}
+
+      - name: Install Tauri CLI 2.11.4
+        run: |
+          curl -fSL "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.11.4/${{ matrix.cli_archive }}" -o "$RUNNER_TEMP/cargo-tauri.zip"
+          unzip -q "$RUNNER_TEMP/cargo-tauri.zip" -d "$RUNNER_TEMP/tauri-cli"
+          CLI_BIN="$(find "$RUNNER_TEMP/tauri-cli" -name cargo-tauri -type f | head -n 1)"
+          chmod +x "$CLI_BIN"
+          dirname "$CLI_BIN" >> "$GITHUB_PATH"
+
+      - name: Install libmpv and dylibbundler via Homebrew (arm64)
+        if: matrix.arch_label == 'arm64'
+        run: |
+          brew update
+          brew install mpv dylibbundler
+          MPV_PREFIX="$(brew --prefix mpv)"
+          BREW_PREFIX="$(brew --prefix)"
+          echo "MPV_LIB_DIR=$MPV_PREFIX/lib" >> "$GITHUB_ENV"
+          echo "BREW_LIB_DIR=$BREW_PREFIX/lib" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$MPV_PREFIX/lib/pkgconfig:$BREW_PREFIX/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-L $MPV_PREFIX/lib -L $BREW_PREFIX/lib" >> "$GITHUB_ENV"
+          echo "DYLD_FALLBACK_LIBRARY_PATH=$MPV_PREFIX/lib:$BREW_PREFIX/lib" >> "$GITHUB_ENV"
+
+      - name: Download prebuilt x86_64 libmpv dylibs (Intel)
+        if: matrix.arch_label == 'x64'
+        run: |
+          MPV_LIB_DIR="$RUNNER_TEMP/mpv-x86_64-libs"
+          mkdir -p "$MPV_LIB_DIR"
+          BASE_URL="https://iina.io/dylibs/x86_64"
+          curl -fsSL "$BASE_URL/filelist.txt" -o "$RUNNER_TEMP/filelist.txt"
+          xargs -n 1 -P 8 -I {} curl -fsSL "$BASE_URL/{}" -o "$MPV_LIB_DIR/{}" < "$RUNNER_TEMP/filelist.txt"
+          ln -sf libmpv.2.dylib "$MPV_LIB_DIR/libmpv.dylib"
+          ls -lh "$MPV_LIB_DIR/libmpv"*
+          echo "MPV_LIB_DIR=$MPV_LIB_DIR" >> "$GITHUB_ENV"
+          echo "RUSTFLAGS=-L $MPV_LIB_DIR -C link-arg=-Wl,-rpath,@executable_path/../Frameworks" >> "$GITHUB_ENV"
+          echo "DYLD_LIBRARY_PATH=$MPV_LIB_DIR" >> "$GITHUB_ENV"
+          echo "DYLD_FALLBACK_LIBRARY_PATH=$MPV_LIB_DIR" >> "$GITHUB_ENV"
+
+      - name: Install optional community cover codecs for frontend test suite
+        run: npm install --prefix scripts/hg2a-sdk --ignore-scripts --no-audit --no-fund
+
+      - name: Build frontend, run Rust tests and build macOS app
+        run: |
+          npm ci
+          npm run build
+          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          cargo test --manifest-path src-tauri/Cargo.toml --locked
+          cargo tauri build --config src-tauri/tauri.macos.conf.json --target ${{ matrix.target }} --bundles app -- --locked
+
+      - name: Bundle libmpv dylibs, ad-hoc sign and create DMG
+        run: |
+          VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)"
+          APP_PATH="src-tauri/target/${{ matrix.target }}/release/bundle/macos/HongGuoRust.app"
+          test -d "$APP_PATH"
+          APP_BIN="$(find "$APP_PATH/Contents/MacOS" -maxdepth 1 -type f | head -n 1)"
+          test -n "$APP_BIN"
+
+          if [ "${{ matrix.arch_label }}" = "arm64" ]; then
+            # Bundle libmpv and all its Homebrew dylib dependencies into Contents/Frameworks
+            dylibbundler -od -b \
+              -x "$APP_BIN" \
+              -d "$APP_PATH/Contents/Frameworks/" \
+              -p "@executable_path/../Frameworks/" \
+              -s "$MPV_LIB_DIR" \
+              -s "$BREW_LIB_DIR"
+          else
+            # Copy prebuilt relocatable x86_64 libmpv dylibs directly into Contents/Frameworks
+            mkdir -p "$APP_PATH/Contents/Frameworks"
+            cp -a "$MPV_LIB_DIR/"*.dylib "$APP_PATH/Contents/Frameworks/"
+            install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP_BIN" 2>/dev/null || true
+          fi
+
+          otool -L "$APP_BIN"
+          otool -L "$APP_PATH/Contents/Frameworks/libmpv.2.dylib"
+          codesign --force --deep --sign - "$APP_PATH"
+
+          mkdir -p release-assets-macos "$RUNNER_TEMP/dmg-stage"
+          cp -R "$APP_PATH" "$RUNNER_TEMP/dmg-stage/"
+          ln -s /Applications "$RUNNER_TEMP/dmg-stage/Applications"
+          DMG_NAME="HongGuoRust-${VERSION}-macos-${{ matrix.arch_label }}.dmg"
+          hdiutil create -volname "HongGuoRust $VERSION" \
+            -srcfolder "$RUNNER_TEMP/dmg-stage" \
+            -ov -format UDZO \
+            "release-assets-macos/$DMG_NAME"
+          ls -lh release-assets-macos/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: assets-macos-${{ matrix.arch_label }}
+          path: release-assets-macos/*
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux (x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install Rust and rustfmt
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt
+
+      - name: Install Tauri CLI 2.11.4
+        run: |
+          curl -fSL "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.11.4/cargo-tauri-x86_64-unknown-linux-gnu.tgz" -o "$RUNNER_TEMP/cargo-tauri.tgz"
+          mkdir -p "$RUNNER_TEMP/tauri-cli"
+          tar -xzf "$RUNNER_TEMP/cargo-tauri.tgz" -C "$RUNNER_TEMP/tauri-cli"
+          CLI_BIN="$(find "$RUNNER_TEMP/tauri-cli" -name cargo-tauri -type f | head -n 1)"
+          chmod +x "$CLI_BIN"
+          dirname "$CLI_BIN" >> "$GITHUB_PATH"
+
+      - name: Install Linux GTK, WebKit2GTK and libmpv development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libmpv-dev \
+            libgtk-3-dev \
+            pkg-config \
+            file
+
+      - name: Install optional community cover codecs for frontend test suite
+        run: npm install --prefix scripts/hg2a-sdk --ignore-scripts --no-audit --no-fund
+
+      - name: Build frontend, run Rust tests and package Linux deb & AppImage
+        env:
+          NO_STRIP: 'true'
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          npm ci
+          npm run build
+          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          cargo test --manifest-path src-tauri/Cargo.toml --locked
+          cargo tauri build --config src-tauri/tauri.linux.conf.json --bundles deb,appimage -- --locked
+
+      - name: Stage Linux release assets
+        run: |
+          VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)"
+          mkdir -p release-assets-linux
+          DEB_FILE="$(find src-tauri/target/release/bundle/deb -name '*.deb' -type f | head -n 1)"
+          APPIMAGE_FILE="$(find src-tauri/target/release/bundle/appimage -name '*.AppImage' -type f | head -n 1)"
+          test -n "$DEB_FILE"
+          test -n "$APPIMAGE_FILE"
+          cp "$DEB_FILE" "release-assets-linux/HongGuoRust-${VERSION}-linux-x64.deb"
+          cp "$APPIMAGE_FILE" "release-assets-linux/HongGuoRust-${VERSION}-linux-x64.AppImage"
+          ls -lh release-assets-linux/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: assets-linux-x64
+          path: release-assets-linux/*
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Multi-Platform Release
+    if: github.event_name != 'pull_request'
+    needs: [build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download all platform assets
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS and publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = $env:RELEASE_TAG
-          $version = $env:APP_VERSION
-          $title = "HongGuoRust $tag — 红果短剧 Windows x64 桌面客户端 (Installer & Portable)"
-          $notes = @(
-            "## 中文说明 · HongGuoRust $tag（Windows 10/11 x64）"
-            ""
-            "### 下载与安装（开箱即用，已内置 ``libmpv-2.dll`` 与 ``vulkan-1.dll``）"
-            "- **安装版（推荐）**：``HongGuoRust-$version-windows-x64-setup.exe`` — 双击一键安装，自动创建开始菜单快捷方式并注册视频文件右键「打开方式」关联。"
-            "- **绿色便携版**：``HongGuoRust-$version-windows-x64-portable.zip`` — 免安装，解压后直接双击 ``hongguorust.exe`` 运行。"
-            "- **校验文件**：``SHA256SUMS.txt`` — 用于核验安装包与便携版的 SHA-256 哈希。"
-            ""
-            "> **关于浏览器 / Windows SmartScreen 提示**：个人开源项目暂未购买商业代码签名证书，Edge 提示「通常不会下载」或 Windows 弹出 SmartScreen 保护属于未签名新版本的正常现象。本发布包由本仓库公开的 GitHub Actions 自动从源码编译生成，下载时点击「**保留 → 仍然保留**」、安装时点击「**更多信息 → 仍要运行**」即可。"
-            ""
-            "### 核心功能亮点"
-            "- **官方扫码登录与安全持久化**：支持手机端「红果免费短剧」App 扫一扫登录，登录态通过 Windows 原生 DPAPI 加密存储（Cookie 严格隔离在 Rust 后端，不暴露给前端与视频 CDN）"
-            "- **双向云端同步**：同步手机 App 追剧收藏、观看历史（按时间戳与本地合并）、播放/暂停/切集实时回传进度，以及 App 预约片单（已上线可直接播 / 待上线显示预告）"
-            "- **封面自动兼容**：自动将云端签名 ``.heic`` 封面归一化为公开 JPEG 在桌面端完整展示"
-            "- **红果短剧真实片库**：支持多页无限加载（800 部推荐短剧）与关键词多页搜索"
-            "- **纯 Rust 协议与流式解密**：纯 Rust 实现 Android v5 签名、匿名设备注册、多路径回退与编码协商；内置本机鉴权回环 Range 代理，支持在线 MP4 CENC AES-128-CTR 解密与主/备 CDN 容灾"
-            "- **清晰度无缝切换**：支持 1080P / 720P / 540P / 480P / 360P 实时切换（默认最高兼容画质）并保留当前秒数续播"
-            "- **原站时间轴弹幕**：8 轨道平滑滚动弹幕，自动同步倍速、暂停与拖拽定位，支持开关与透明度调节"
-            "- **暗黑影院与多源媒体库**：Netflix 暗黑界面、原生暗色标题栏、透明悬浮播控，支持 WebDAV（Alist / 飞牛 / 群晖 NAS）、JSON 片单与本地视频库"
-            ""
-            "---"
-            ""
-            "## English Release Notes · HongGuoRust $tag (Windows x64)"
-            ""
-            "### Download (Ready to use, bundled with ``libmpv-2.dll`` & ``vulkan-1.dll``)"
-            "- **Installer (Recommended)**: ``HongGuoRust-$version-windows-x64-setup.exe`` — One-click Windows installer with Start Menu shortcut and video right-click **Open With** associations."
-            "- **Portable ZIP**: ``HongGuoRust-$version-windows-x64-portable.zip`` — No installation required; extract and double-click ``hongguorust.exe`` directly."
-            "- **Checksums**: ``SHA256SUMS.txt`` — SHA-256 hashes for verifying release integrity."
-            ""
-            "> **Note on Browser / Windows SmartScreen**: As an independent open-source build without a commercial code-signing certificate, Edge (*`"isn't commonly downloaded`"*) or Windows SmartScreen may warn on new releases. All binaries are built transparently from source via GitHub Actions — choose **Keep → Keep anyway** in Edge and **More info → Run anyway** in Windows if prompted."
-            ""
-            "### Highlights"
-            "- **Official QR Login & DPAPI Storage**: Sign in with the official HongGuo App; sessions are encrypted via Windows native DPAPI with cookies strictly isolated from WebView2 and playback/CDN requests"
-            "- **Bidirectional Cloud Sync**: Sync App favorites, watch history (merged by timestamp), live progress reporting on play/pause/switch, and App reservations (online & upcoming)"
-            "- **Cover Compatibility**: Automatic signed HEIC-to-JPEG cover normalization for cloud favorites, history, and reservations"
-            "- **Short Drama Discovery**: Multi-page infinite catalog loading (up to 800 recommended dramas) plus multi-page search"
-            "- **Pure-Rust Playback Pipeline**: Pure-Rust Android v5 signing, anonymous device registration, multi-path fallback, codec negotiation, and an authenticated loopback Range proxy with on-the-fly MP4 CENC AES-128-CTR decryption & CDN failover"
-            "- **Seamless Quality Switching**: Switch between 1080P / 720P / 540P / 480P / 360P (highest compatible by default) while preserving playback position"
-            "- **Official Timed Danmaku**: 8-lane rolling danmaku stage synced with playback speed, pause, and seek, with toggle and opacity controls"
-            "- **Dark Cinema & Multi-Source Media**: Netflix-inspired dark UI, native dark titlebar, transparent overlay controls, WebDAV (Alist / NAS), JSON manifests, and local video library"
-          ) -join "`n"
-          $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
-          [System.IO.File]::WriteAllText($notesFile, $notes, [System.Text.UTF8Encoding]::new($false))
+          VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)"
+          if [ -z "$VERSION" ]; then
+            echo "Missing Cargo.toml version" >&2
+            exit 1
+          fi
 
-          $files = @(Get-ChildItem 'release-assets' -File | ForEach-Object { $_.FullName })
-          gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
-          if ($LASTEXITCODE -eq 0) {
-            gh release edit $tag --repo $env:GITHUB_REPOSITORY --title $title --notes-file $notesFile --target $env:GITHUB_SHA --latest
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-            gh release upload $tag @files --repo $env:GITHUB_REPOSITORY --clobber
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          } else {
-            gh release create $tag @files --repo $env:GITHUB_REPOSITORY --title $title --notes-file $notesFile --target $env:GITHUB_SHA --latest
-            if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          }
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v${VERSION}"
+          fi
+
+          (cd release-assets && sha256sum * | sort -k2 > SHA256SUMS.txt)
+          ls -lh release-assets/
+          cat release-assets/SHA256SUMS.txt
+
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          ## HongGuoRust ${TAG} - Windows / macOS / Linux Multi-Platform Release
+
+          ### Downloads
+          - **Windows x64 Installer (Recommended)**: \`HongGuoRust-${VERSION}-windows-x64-setup.exe\` (includes \`libmpv-2.dll\` & \`vulkan-1.dll\`)
+          - **Windows x64 Portable ZIP**: \`HongGuoRust-${VERSION}-windows-x64-portable.zip\`
+          - **macOS Apple Silicon (M1–M4)**: \`HongGuoRust-${VERSION}-macos-arm64.dmg\` (bundles \`libmpv\` & frameworks)
+          - **macOS Intel (x64)**: \`HongGuoRust-${VERSION}-macos-x64.dmg\` (bundles \`libmpv\` & frameworks)
+          - **Linux x64 Debian/Ubuntu**: \`HongGuoRust-${VERSION}-linux-x64.deb\`
+          - **Linux x64 Portable AppImage**: \`HongGuoRust-${VERSION}-linux-x64.AppImage\`
+          - **Checksums**: \`SHA256SUMS.txt\`
+
+          > macOS note: First launch on unsigned/ad-hoc builds may require right-click → Open (or \`xattr -cr /Applications/HongGuoRust.app\`).
+
+          ### Highlights
+          - Cross-platform Windows / macOS (Apple Silicon & Intel) / Linux desktop releases
+          - Full episode directory resolution via App API (bypassing website 3-5 episode preview truncation, supporting up to 5,000 episodes)
+          - Official HongGuo App QR-code login with encrypted local session storage (Windows DPAPI; macOS/Linux authenticated AES-128-CBC + SHA-512 MAC with \`0600\` permissions)
+          - Bidirectional cloud sync: App favorites, watch history merge, live playback progress upload & App reservations
+          - Real HongGuo short drama catalog discovery, pure-Rust Medusa v5 signing, on-the-fly MP4 CENC AES-128-CTR decryption, live quality switching (up to 1080P) & 8-lane rolling danmaku
+          - Local video library, WebDAV (Alist/NAS) & remote/local JSON manifests
+          EOF
+
+          TITLE="HongGuoRust ${TAG} (Windows / macOS / Linux)"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "$TITLE" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              --target "$GITHUB_SHA" \
+              --latest
+            gh release upload "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" release-assets/* --repo "$GITHUB_REPOSITORY" \
+              --title "$TITLE" \
+              --notes-file "$RUNNER_TEMP/release-notes.md" \
+              --target "$GITHUB_SHA" \
+              --latest
+          fi

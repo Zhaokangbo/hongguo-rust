@@ -4,13 +4,9 @@
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Write;
-use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::Storage::FileSystem::{
-    MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-};
 
 const SCHEMA: u32 = 1;
 const MAX_ITEMS: usize = 1000;
@@ -125,15 +121,8 @@ fn store_data(path: &Path, data: &LibraryData) -> Result<(), String> {
     file.write_all(&bytes).map_err(|e| e.to_string())?;
     file.sync_all().map_err(|e| e.to_string())?;
     drop(file);
-    let src: Vec<u16> = pending.as_os_str().encode_wide().chain(Some(0)).collect();
-    let dst: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    let flags = MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH;
-    if unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), flags) } == 0 {
-        return Err(format!(
-            "无法安全保存媒体目录：{}",
-            std::io::Error::last_os_error()
-        ));
-    }
+    crate::platform::atomic_replace(&pending, path)
+        .map_err(|e| format!("无法安全保存媒体目录：{e}"))?;
     Ok(())
 }
 
@@ -146,15 +135,13 @@ fn now_ms() -> u64 {
 
 impl LocalLibrary {
     pub fn new() -> Self {
-        let location = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .map(|root| root.join("HongGuoRust").join("library.json"));
+        let location = crate::platform::app_data_dir().map(|root| root.join("library.json"));
         match location {
             Some(path) => Self::from_path(path),
             None => Self {
                 file: PathBuf::new(),
                 data: Mutex::new(LibraryData::default()),
-                load_error: Some("找不到 LOCALAPPDATA，不能持久化本地媒体目录".into()),
+                load_error: Some("找不到应用数据目录，不能持久化本地媒体目录".into()),
             },
         }
     }

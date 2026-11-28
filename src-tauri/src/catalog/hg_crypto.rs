@@ -3,18 +3,11 @@
 //! Includes MD5 (RFC 1321), SHA-512 (FIPS 180-4), SM3 (GB/T 32905-2016),
 //! AES-128 (FIPS 197 CBC/CTR), CRC32/RFC 1952 gzip, Base64, Hex and OS RNG.
 
-#[link(name = "advapi32")]
-extern "system" {
-    #[link_name = "SystemFunction036"]
-    fn rtl_gen_random(buffer: *mut u8, length: u32) -> u8;
-}
-
 pub fn fill_random_bytes(buf: &mut [u8]) {
     if buf.is_empty() {
         return;
     }
-    let ok = unsafe { rtl_gen_random(buf.as_mut_ptr(), buf.len() as u32) };
-    if ok != 0 {
+    if crate::platform::fill_os_random(buf) {
         return;
     }
     // Fallback entropy mixer if OS RNG ever fails.

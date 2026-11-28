@@ -1,0 +1,29 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["deb", "appimage"],
+    "category": "Video",
+    "shortDescription": "HongGuoRust Desktop Cinema & Short Drama Player",
+    "longDescription": "Open-source cross-platform desktop cinema and short drama player built with Rust, Tauri 2, libmpv and React.",
+    "fileAssociations": [
+      {
+        "ext": ["mp4", "mkv", "mov", "m4v", "webm", "avi", "flv", "ts"],
+        "name": "Video File",
+        "description": "HongGuo Video",
+        "role": "Viewer"
+      }
+    ],
+    "resources": {
+      "../LICENSE": "legal/LICENSE-GPL-3.0.txt",
+      "legal/THIRD-PARTY-NOTICES.txt": "legal/THIRD-PARTY-NOTICES.txt"
+    },
+    "linux": {
+      "deb": {
+        "depends": ["libmpv2 | libmpv1", "libwebkit2gtk-4.1-0", "libgtk-3-0"]
+      },
+      "appimage": {
+        "bundleMediaFramework": true
+      }
+    }
+  }
+}

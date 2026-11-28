@@ -4,13 +4,9 @@ use super::Series;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Write;
-use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::Storage::FileSystem::{
-    MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
-};
 
 const SCHEMA: u32 = 1;
 const MAX_FAVORITES: usize = 500;
@@ -93,21 +89,8 @@ fn persist_file(path: &Path, items: &[FavoriteSeries]) -> Result<(), String> {
     file.write_all(&bytes).map_err(|e| e.to_string())?;
     file.sync_all().map_err(|e| e.to_string())?;
     drop(file);
-    let src: Vec<u16> = pending.as_os_str().encode_wide().chain(Some(0)).collect();
-    let dst: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-    if unsafe {
-        MoveFileExW(
-            src.as_ptr(),
-            dst.as_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    } == 0
-    {
-        return Err(format!(
-            "favorites_write: 保存收藏失败：{}",
-            std::io::Error::last_os_error()
-        ));
-    }
+    crate::platform::atomic_replace(&pending, path)
+        .map_err(|e| format!("favorites_write: 保存收藏失败：{e}"))?;
     Ok(())
 }
 
@@ -118,10 +101,7 @@ pub struct FavoritesStore {
 
 impl FavoritesStore {
     pub fn new() -> Self {
-        let dir = std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("HongGuoRust");
+        let dir = crate::platform::app_data_dir_or_temp();
         Self::from_path(dir.join("favorites.json"))
     }
 

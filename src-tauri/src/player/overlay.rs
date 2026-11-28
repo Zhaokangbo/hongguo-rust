@@ -74,7 +74,7 @@ fn validate_context(context: &Value) -> Result<(), String> {
 
 /// Create the hidden overlay window once, at startup.
 pub fn create(app: &AppHandle, main: &WebviewWindow) -> tauri::Result<WebviewWindow> {
-    let overlay = WebviewWindowBuilder::new(app, OVERLAY, WebviewUrl::App("overlay.html".into()))
+    let builder = WebviewWindowBuilder::new(app, OVERLAY, WebviewUrl::App("overlay.html".into()))
         .title("HongGuoRust Player")
         .decorations(false)
         .transparent(true)
@@ -84,9 +84,14 @@ pub fn create(app: &AppHandle, main: &WebviewWindow) -> tauri::Result<WebviewWin
         .minimizable(false)
         .skip_taskbar(true)
         .visible(false)
-        .focused(false)
-        .owner(main)?
-        .build()?;
+        .focused(false);
+    #[cfg(windows)]
+    let builder = builder.owner(main)?;
+    #[cfg(target_os = "macos")]
+    let builder = builder.parent(main)?;
+    #[cfg(target_os = "linux")]
+    let builder = builder.transient_for(main)?;
+    let overlay = builder.build()?;
     sync(main);
     Ok(overlay)
 }
@@ -113,9 +118,7 @@ pub fn present(app: &AppHandle, host: isize, ui: &PlayerUi, context: Value) -> R
     let overlay = app
         .get_webview_window(OVERLAY)
         .ok_or("Missing player overlay window")?;
-    if let Ok(hwnd) = main.hwnd() {
-        super::window::layout(hwnd.0, host);
-    }
+    super::window::layout_for_window(&main, host);
     super::window::set_video_visible(host, true);
     sync(&main);
     overlay.show().map_err(|e| e.to_string())?;
