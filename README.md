@@ -13,7 +13,7 @@
 [![Tech](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%202%20%2B%20libmpv-orange?style=flat-square)](#技术架构与工程亮点)
 [![License](https://img.shields.io/github/license/Zhaokangbo/hongguo-rust?style=flat-square&label=License)](LICENSE)
 
-[**立即下载全平台安装包**](https://github.com/Zhaokangbo/hongguo-rust/releases/latest) · [**界面预览**](#界面预览) · [**核心功能**](#核心功能v042) · [**技术亮点**](#技术架构与工程亮点) · [**常见问题**](#常见问题-faq) · [**本地构建**](#本地开发与构建)
+[**立即下载全平台安装包**](https://github.com/Zhaokangbo/hongguo-rust/releases/latest) · [**界面预览**](#界面预览) · [**核心功能**](#核心功能v043) · [**技术亮点**](#技术架构与工程亮点) · [**常见问题**](#常见问题-faq) · [**本地构建**](#本地开发与构建)
 
 </div>
 
@@ -66,7 +66,7 @@
 
 ---
 
-## 核心功能（v0.4.2）
+## 核心功能（v0.4.3）
 
 ### 1. 红果短剧片库与高清播放
 - **海量片库与全站搜索**：支持片库多页渐进加载（触底自动加载与「加载更多」，覆盖 34 页 / 800 部推荐短剧）以及关键词多页搜索与 App 接口兜底。
