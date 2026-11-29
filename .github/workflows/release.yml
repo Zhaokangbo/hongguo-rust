@@ -265,6 +265,7 @@ jobs:
             patchelf \
             libmpv-dev \
             libgtk-3-dev \
+            libx11-dev \
             pkg-config \
             file
 

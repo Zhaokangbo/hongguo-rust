@@ -289,10 +289,178 @@ mod imp {
 }
 
 // ============================================================================
-// macOS & Linux Implementation
+// Linux Implementation (X11 / XWayland dedicated child window + GTK3 file dialog)
 // ============================================================================
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod imp {
+    use super::{PickKind, Picker};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void};
+    use std::path::PathBuf;
+    use std::ptr::null;
+    use std::sync::{Mutex, OnceLock};
+    use tauri::WebviewWindow;
+
+    #[link(name = "X11")]
+    extern "C" {
+        fn XOpenDisplay(display_name: *const c_char) -> *mut c_void;
+        fn XDefaultScreen(display: *mut c_void) -> c_int;
+        fn XBlackPixel(display: *mut c_void, screen_number: c_int) -> c_ulong;
+        fn XCreateSimpleWindow(
+            display: *mut c_void,
+            parent: c_ulong,
+            x: c_int,
+            y: c_int,
+            width: c_uint,
+            height: c_uint,
+            border_width: c_uint,
+            border: c_ulong,
+            background: c_ulong,
+        ) -> c_ulong;
+        fn XMoveResizeWindow(
+            display: *mut c_void,
+            w: c_ulong,
+            x: c_int,
+            y: c_int,
+            width: c_uint,
+            height: c_uint,
+        ) -> c_int;
+        fn XMapRaised(display: *mut c_void, w: c_ulong) -> c_int;
+        fn XUnmapWindow(display: *mut c_void, w: c_ulong) -> c_int;
+        fn XSync(display: *mut c_void, discard: c_int) -> c_int;
+    }
+
+    struct X11Display(*mut c_void);
+
+    // Access to the X11 Display connection is strictly serialized behind a Mutex.
+    unsafe impl Send for X11Display {}
+
+    fn x11_display() -> &'static Mutex<Option<X11Display>> {
+        static DISPLAY: OnceLock<Mutex<Option<X11Display>>> = OnceLock::new();
+        DISPLAY.get_or_init(|| {
+            let dpy = unsafe { XOpenDisplay(null()) };
+            Mutex::new(if dpy.is_null() {
+                None
+            } else {
+                Some(X11Display(dpy))
+            })
+        })
+    }
+
+    pub fn apply_dark_titlebar(_window: &WebviewWindow) {}
+
+    pub fn create(window: &WebviewWindow) -> Result<isize, String> {
+        let handle = window.window_handle().map_err(|e| e.to_string())?;
+        let parent_xid = match handle.as_raw() {
+            RawWindowHandle::Xlib(h) => h.window as c_ulong,
+            RawWindowHandle::Xcb(h) => h.window.get() as c_ulong,
+            // Pure Wayland (when user explicitly sets GDK_BACKEND=wayland or no XWayland):
+            // return 0 so libmpv falls back to a native Wayland surface instead of failing.
+            _ => return Ok(0),
+        };
+        if parent_xid == 0 {
+            return Ok(0);
+        }
+        let guard = x11_display()
+            .lock()
+            .map_err(|_| "x11 display lock poisoned")?;
+        let Some(dpy) = guard.as_ref() else {
+            return Ok(0);
+        };
+        let (width, height) = window
+            .inner_size()
+            .map(|s| (s.width.max(1), s.height.max(1)))
+            .unwrap_or((1, 1));
+        let child_xid = unsafe {
+            let screen = XDefaultScreen(dpy.0);
+            let black = XBlackPixel(dpy.0, screen);
+            let child =
+                XCreateSimpleWindow(dpy.0, parent_xid, 0, 0, width, height, 0, black, black);
+            // Synchronously commit creation before libmpv opens its own X11 connection.
+            XSync(dpy.0, 0);
+            child
+        };
+        if child_xid == 0 {
+            return Err("Failed to create X11 video child window".into());
+        }
+        Ok(child_xid as isize)
+    }
+
+    pub fn layout_for_window(window: &WebviewWindow, host: isize) {
+        if host == 0 {
+            return;
+        }
+        let Ok(size) = window.inner_size() else {
+            return;
+        };
+        let Ok(guard) = x11_display().lock() else {
+            return;
+        };
+        let Some(dpy) = guard.as_ref() else {
+            return;
+        };
+        unsafe {
+            XMoveResizeWindow(
+                dpy.0,
+                host as c_ulong,
+                0,
+                0,
+                size.width.max(1),
+                size.height.max(1),
+            );
+            XSync(dpy.0, 0);
+        }
+    }
+
+    pub fn set_video_visible(host: isize, visible: bool) {
+        if host == 0 {
+            return;
+        }
+        let Ok(guard) = x11_display().lock() else {
+            return;
+        };
+        let Some(dpy) = guard.as_ref() else {
+            return;
+        };
+        unsafe {
+            if visible {
+                XMapRaised(dpy.0, host as c_ulong);
+            } else {
+                XUnmapWindow(dpy.0, host as c_ulong);
+            }
+            XSync(dpy.0, 0);
+        }
+    }
+
+    pub fn owner_handle(_window: &WebviewWindow) -> isize {
+        0
+    }
+
+    pub fn shutdown_picker(picker: &Picker, _parent: isize) {
+        if let Ok(mut state) = picker.state.lock() {
+            state.closing = true;
+        }
+    }
+
+    pub fn pick(_parent: isize, kind: PickKind) -> Result<Option<PathBuf>, String> {
+        let dialog = match kind {
+            PickKind::Manifest => rfd::FileDialog::new().add_filter("JSON manifest", &["json"]),
+            PickKind::Mp4 => rfd::FileDialog::new().add_filter("MP4 video", &["mp4"]),
+            PickKind::Video => rfd::FileDialog::new().add_filter(
+                "Video files",
+                &["mp4", "mkv", "mov", "m4v", "webm", "avi", "flv", "ts"],
+            ),
+        };
+        Ok(dialog.pick_file())
+    }
+}
+
+// ============================================================================
+// macOS Implementation (AppKit NSView + native NSOpenPanel)
+// ============================================================================
+
+#[cfg(target_os = "macos")]
 mod imp {
     use super::{PickKind, Picker};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -305,10 +473,6 @@ mod imp {
         let handle = window.window_handle().map_err(|e| e.to_string())?;
         let wid = match handle.as_raw() {
             RawWindowHandle::AppKit(h) => h.ns_view.as_ptr() as isize,
-            RawWindowHandle::Xlib(h) => h.window as isize,
-            RawWindowHandle::Xcb(h) => h.window.get() as isize,
-            // Pure Wayland does not support `libmpv` wid embedding; return 0 so
-            // `Engine::load` opens a native Wayland mpv surface instead of failing.
             _ => 0,
         };
         Ok(wid)

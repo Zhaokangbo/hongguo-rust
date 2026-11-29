@@ -57,6 +57,17 @@ fn extract_startup_media() -> Option<PathBuf> {
 }
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    {
+        // `libmpv` strictly requires `LC_NUMERIC=C`.
+        platform::ensure_c_numeric_locale();
+        // On Wayland desktops with XWayland (`DISPLAY` present), prefer the X11 GDK
+        // backend so `libmpv` embeds natively via `wid` inside the main window and
+        // the transparent player overlay aligns pixel-accurately over the video.
+        if std::env::var_os("GDK_BACKEND").is_none() && std::env::var_os("DISPLAY").is_some() {
+            std::env::set_var("GDK_BACKEND", "x11");
+        }
+    }
     let dir = std::env::var_os("HONGGUORUST_LOG_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| platform::app_data_dir_or_temp().join("logs"));
@@ -98,12 +109,14 @@ fn main() {
         .manage(window::Picker::default())
         .manage(overlay::PlayerUi::default())
         .setup(|app| {
+            // GTK3 / AppKit initialization may reset LC_NUMERIC to the system locale.
+            platform::ensure_c_numeric_locale();
             let win = app
                 .get_webview_window(overlay::MAIN)
                 .ok_or("Missing main window")?;
             window::apply_dark_titlebar(&win);
             let host = window::create(&win)?;
-            // Start hidden on the browse surface so there is no native HWND flash.
+            // Start hidden on the browse surface so there is no native host flash.
             window::set_video_visible(host, false);
             app.manage(VideoHost(host));
             overlay::create(app.handle(), &win)?;
@@ -118,7 +131,7 @@ fn main() {
                 preferences,
                 account,
             )?);
-            tracing::info!("native host, overlay and service ready");
+            tracing::info!(host, "native host, overlay and service ready");
             Ok(())
         })
         .on_window_event(|win, event| {

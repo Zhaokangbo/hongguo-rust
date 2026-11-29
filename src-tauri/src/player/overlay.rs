@@ -122,6 +122,9 @@ pub fn present(app: &AppHandle, host: isize, ui: &PlayerUi, context: Value) -> R
     super::window::set_video_visible(host, true);
     sync(&main);
     overlay.show().map_err(|e| e.to_string())?;
+    // X11 / XWayland window managers (e.g. Mutter) may ignore position changes
+    // requested while a window is hidden; re-sync immediately after showing.
+    sync(&main);
     let _ = overlay.set_focus();
     overlay
         .emit_to(OVERLAY, EVENT_CONTEXT, &context)

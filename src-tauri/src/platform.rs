@@ -104,6 +104,29 @@ pub fn fill_os_random(buf: &mut [u8]) -> bool {
     }
 }
 
+/// `libmpv` strictly requires `LC_NUMERIC` to be `"C"` before `mpv_create()`.
+/// GTK3 on Linux (and AppKit on macOS) sets the process locale from the user's
+/// environment (e.g. `zh_CN.UTF-8`), which causes `mpv_initialize()` to fail
+/// with `MPV_ERROR_UNSUPPORTED`.
+pub fn ensure_c_numeric_locale() {
+    #[cfg(unix)]
+    {
+        #[cfg(target_os = "linux")]
+        const LC_NUMERIC: std::ffi::c_int = 1;
+        #[cfg(target_os = "macos")]
+        const LC_NUMERIC: std::ffi::c_int = 4;
+        extern "C" {
+            fn setlocale(
+                category: std::ffi::c_int,
+                locale: *const std::ffi::c_char,
+            ) -> *mut std::ffi::c_char;
+        }
+        unsafe {
+            setlocale(LC_NUMERIC, b"C\0".as_ptr().cast());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,5 +145,30 @@ mod tests {
         atomic_replace(&pending, &target).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"ok");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn numeric_locale_is_reset_to_c_for_libmpv() {
+        ensure_c_numeric_locale();
+        #[cfg(target_os = "linux")]
+        const LC_NUMERIC: std::ffi::c_int = 1;
+        #[cfg(target_os = "macos")]
+        const LC_NUMERIC: std::ffi::c_int = 4;
+        extern "C" {
+            fn setlocale(
+                category: std::ffi::c_int,
+                locale: *const std::ffi::c_char,
+            ) -> *mut std::ffi::c_char;
+        }
+        let ptr = unsafe { setlocale(LC_NUMERIC, std::ptr::null()) };
+        assert!(!ptr.is_null());
+        let current = unsafe { std::ffi::CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            current == "C" || current == "POSIX",
+            "expected C/POSIX LC_NUMERIC, got {current}"
+        );
     }
 }

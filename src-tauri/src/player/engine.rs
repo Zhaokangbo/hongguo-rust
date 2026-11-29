@@ -186,6 +186,7 @@ impl Engine {
             crate::catalog::http_client::system_http_proxy(&name)
         };
         let diagnostic = optional_mpv_diagnostic_path(session);
+        crate::platform::ensure_c_numeric_locale();
         let mpv = Mpv::with_initializer(|init| {
             if let Some(path) = diagnostic.as_deref() {
                 init.set_option("log-file", path)?;
@@ -219,7 +220,7 @@ impl Engine {
             #[cfg(target_os = "macos")]
             init.set_option("vo", "gpu-next,gpu")?;
             #[cfg(target_os = "linux")]
-            init.set_option("vo", "gpu-next,gpu,x11")?;
+            init.set_option("vo", "gpu-next,gpu,x11,wlshm")?;
             Ok(())
         })
         .map_err(|e| native_error("initialize", e))?;
