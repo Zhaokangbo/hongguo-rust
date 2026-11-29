@@ -69,6 +69,41 @@ pub struct SeriesDetail {
     pub episodes: Vec<Episode>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RankBoardInfo {
+    pub id: String,
+    pub title: String,
+    pub group: String,
+    pub subtitle: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RankItem {
+    pub rank: usize,
+    pub series: Series,
+    pub primary_metric_text: String,
+    pub score_text: String,
+    pub favorite_text: String,
+    pub like_text: String,
+    pub status_tags: Vec<String>,
+    pub tags: Vec<String>,
+    pub reservation_only: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RankPage {
+    pub board_id: String,
+    pub board_title: String,
+    pub updated_text: String,
+    pub page_num: usize,
+    pub total_pages: usize,
+    pub boards: Vec<RankBoardInfo>,
+    pub items: Vec<RankItem>,
+}
+
 /// Provider implementations describe content; only PlayerService owns libmpv.
 #[derive(Debug, PartialEq, Eq)]
 pub enum MediaTarget {
@@ -186,6 +221,16 @@ pub trait ContentProvider: Send + Sync {
         let detail = self.detail(series_id)?;
         request.check()?;
         Ok(detail)
+    }
+
+    fn rankings(
+        &self,
+        _board_id: &str,
+        _page: usize,
+        _force_refresh: bool,
+        _request: Option<&RequestContext>,
+    ) -> Result<RankPage, String> {
+        Err("provider_unsupported: 当前内容源不支持榜单".into())
     }
 }
 

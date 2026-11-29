@@ -86,3 +86,32 @@ export interface WebDavStatus {
 export interface FavoriteSeries extends Series {
   addedAtMs: number;
 }
+
+export interface RankBoardInfo {
+  id: string;
+  title: string;
+  group: "hot" | "featured" | string;
+  subtitle: string;
+}
+
+export interface RankItem {
+  rank: number;
+  series: Series;
+  primaryMetricText: string;
+  scoreText: string;
+  favoriteText: string;
+  likeText: string;
+  statusTags: string[];
+  tags: string[];
+  reservationOnly: boolean;
+}
+
+export interface RankPage {
+  boardId: string;
+  boardTitle: string;
+  updatedText: string;
+  pageNum: number;
+  totalPages: number;
+  boards: RankBoardInfo[];
+  items: RankItem[];
+}

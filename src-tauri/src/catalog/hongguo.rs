@@ -21,7 +21,10 @@ use super::hg_signer::{
 use super::hg_stream::HgStreamProxy;
 use super::http_client::{request_with_options, MemoryCookies, RequestOptions};
 use super::request::RequestContext;
-use super::{ContentProvider, Episode, MediaTarget, QualityOption, Series, SeriesDetail};
+use super::{
+    ContentProvider, Episode, MediaTarget, QualityOption, RankBoardInfo, RankItem, RankPage,
+    Series, SeriesDetail,
+};
 use crate::player::source::public_https_url;
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -52,9 +55,256 @@ const MAX_CACHED_DETAILS: usize = 24;
 const MAX_CACHED_SEARCHES: usize = 20;
 const MAX_CACHED_RENDITIONS: usize = 16;
 const RENDITION_CACHE_TTL: Duration = Duration::from_secs(300);
+const RANK_CACHE_TTL: Duration = Duration::from_secs(300);
+const MAX_CACHED_RANK_PAGES: usize = 32;
+const MAX_RANK_PAGE_NUM: usize = 10;
 const MAX_REAL_EPISODES: usize = 5_000;
 const MAX_UPSTREAM_PAGES: usize = 100;
 const MAX_FETCH_PAGES_PER_CALL: usize = 3;
+
+#[derive(Debug, Clone, Copy)]
+struct RankBoardDef {
+    id: &'static str,
+    title: &'static str,
+    group: &'static str,
+    subtitle: &'static str,
+}
+
+const RANK_BOARDS: [RankBoardDef; 10] = [
+    RankBoardDef {
+        id: "hot-drama",
+        title: "热播榜",
+        group: "hot",
+        subtitle: "全站观看与互动综合热度排行",
+    },
+    RankBoardDef {
+        id: "hot-real-drama",
+        title: "真人剧榜",
+        group: "hot",
+        subtitle: "真人实拍短剧热播排行",
+    },
+    RankBoardDef {
+        id: "hot-comic-drama",
+        title: "漫剧榜",
+        group: "hot",
+        subtitle: "热门动态漫剧精选排行",
+    },
+    RankBoardDef {
+        id: "hot-ai-drama",
+        title: "AI剧榜",
+        group: "hot",
+        subtitle: "AI 创意短剧热门排行",
+    },
+    RankBoardDef {
+        id: "new-drama",
+        title: "新剧榜",
+        group: "featured",
+        subtitle: "近期上线高人气新剧",
+    },
+    RankBoardDef {
+        id: "hot-search-drama",
+        title: "热搜榜",
+        group: "featured",
+        subtitle: "全站实时热搜飙升短剧",
+    },
+    RankBoardDef {
+        id: "must-watch-drama",
+        title: "必看榜",
+        group: "featured",
+        subtitle: "高口碑高完播必看佳作",
+    },
+    RankBoardDef {
+        id: "followed-drama",
+        title: "收藏榜",
+        group: "featured",
+        subtitle: "全站追剧收藏人气排行",
+    },
+    RankBoardDef {
+        id: "prestige-drama",
+        title: "臻果榜",
+        group: "featured",
+        subtitle: "高分精选品质短剧榜单",
+    },
+    RankBoardDef {
+        id: "subscribe-drama",
+        title: "预约榜",
+        group: "featured",
+        subtitle: "即将上线热门预约新剧",
+    },
+];
+
+fn all_rank_boards_info() -> Vec<RankBoardInfo> {
+    RANK_BOARDS
+        .iter()
+        .map(|b| RankBoardInfo {
+            id: b.id.into(),
+            title: b.title.into(),
+            group: b.group.into(),
+            subtitle: b.subtitle.into(),
+        })
+        .collect()
+}
+
+fn find_rank_board(raw_id: &str) -> Result<RankBoardDef, String> {
+    let trimmed = raw_id.trim();
+    if trimmed.is_empty() {
+        return Ok(RANK_BOARDS[0]);
+    }
+    RANK_BOARDS
+        .iter()
+        .copied()
+        .find(|b| b.id == trimmed)
+        .ok_or_else(|| "hg_rank_invalid: 不支持的榜单类型".to_string())
+}
+
+fn json_string_vec(obj: &Value, key: &str, max_items: usize, max_chars: usize) -> Vec<String> {
+    obj.get(key)
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| {
+                    v.as_str()
+                        .or_else(|| v.get("name").and_then(Value::as_str))
+                        .map(|s| sanitize_text(s, max_chars))
+                        .filter(|s| !s.is_empty())
+                })
+                .take(max_items)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_rank_page_data(
+    router_data: &Value,
+    board: RankBoardDef,
+    requested_page: usize,
+) -> Result<RankPage, String> {
+    let loader_data = router_data
+        .get("loaderData")
+        .and_then(Value::as_object)
+        .ok_or("hg_rank: 榜单路由数据缺少 loaderData")?;
+
+    let page_obj = loader_data
+        .values()
+        .find(|v| {
+            v.get("content")
+                .and_then(|c| c.get("rankList"))
+                .and_then(Value::as_array)
+                .is_some()
+        })
+        .ok_or("hg_rank: 榜单页面未包含排行数据")?;
+
+    let content = page_obj.get("content").ok_or("hg_rank: 榜单内容节点缺失")?;
+    let rank_list = content
+        .get("rankList")
+        .and_then(Value::as_array)
+        .ok_or("hg_rank: 榜单列表字段缺失")?;
+
+    let updated_text = sanitize_text(&json_str(page_obj, "updatedText"), 120);
+    let pagination = content.get("pagination");
+    let page_num = pagination
+        .map(|p| json_usize(p, "pageNum"))
+        .filter(|&n| n > 0)
+        .or_else(|| {
+            let n = json_usize(page_obj, "pageNum");
+            (n > 0).then_some(n)
+        })
+        .unwrap_or(requested_page)
+        .clamp(1, MAX_RANK_PAGE_NUM);
+    let total_pages = pagination
+        .map(|p| json_usize(p, "totalPages"))
+        .filter(|&n| n > 0)
+        .unwrap_or(page_num)
+        .clamp(page_num, MAX_RANK_PAGE_NUM);
+
+    let mut seen = HashSet::new();
+    let mut items = Vec::with_capacity(rank_list.len());
+    for (idx, row) in rank_list.iter().enumerate() {
+        let series_id = [json_str(row, "seriesId"), json_str(row, "id")]
+            .into_iter()
+            .find(|s| is_numeric_id(s));
+        let Some(series_id) = series_id else {
+            continue;
+        };
+        if !seen.insert(series_id.clone()) {
+            continue;
+        }
+        let title = sanitize_text(&json_str(row, "title"), 100);
+        if title.is_empty() {
+            continue;
+        }
+        let rank = {
+            let r = json_usize(row, "rank");
+            if r > 0 {
+                r
+            } else {
+                (page_num.saturating_sub(1)) * 20 + idx + 1
+            }
+        };
+        let reservation_only = row
+            .get("reservationOnly")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let episode_count = json_usize(row, "episodeCount").clamp(1, MAX_REAL_EPISODES);
+        let raw_ep_count = json_usize(row, "episodeCount");
+        let status_tags = json_string_vec(row, "statusTags", 4, 24);
+        let tags = json_string_vec(row, "tags", 5, 36);
+        let genre = tags.first().cloned().unwrap_or_else(|| "短剧".to_string());
+        let badge = if reservation_only {
+            "待上线 · 预约中".to_string()
+        } else if raw_ep_count > 0 {
+            format!("全 {raw_ep_count} 集")
+        } else {
+            board.title.to_string()
+        };
+        let description = sanitize_text(&json_str(row, "description"), 400);
+        let cover_url = valid_remote_cover(&json_str(row, "cover"));
+
+        let primary_metric_text = [
+            sanitize_text(&json_str(row, "primaryMetricText"), 40),
+            sanitize_text(&json_str(row, "heatText"), 40),
+            sanitize_text(&json_str(row, "scoreText"), 40),
+        ]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .unwrap_or_default();
+        let score_text = sanitize_text(&json_str(row, "scoreText"), 24);
+        let favorite_text = sanitize_text(&json_str(row, "favoriteText"), 32);
+        let like_text = sanitize_text(&json_str(row, "likeText"), 32);
+
+        items.push(RankItem {
+            rank,
+            series: Series {
+                id: series_id,
+                title,
+                description,
+                genre,
+                badge,
+                artwork: "studio".into(),
+                cover_url,
+                episode_count,
+                provider_id: "hongguo".into(),
+            },
+            primary_metric_text,
+            score_text,
+            favorite_text,
+            like_text,
+            status_tags,
+            tags,
+            reservation_only,
+        });
+    }
+
+    Ok(RankPage {
+        board_id: board.id.into(),
+        board_title: board.title.into(),
+        updated_text,
+        page_num,
+        total_pages,
+        boards: all_rank_boards_info(),
+        items,
+    })
+}
 
 // ---------- Helpers for SSR & JSON Parsing ----------
 
@@ -537,6 +787,12 @@ struct CachedRenditions {
     saved_at: Instant,
 }
 
+#[derive(Clone)]
+struct CachedRankPage {
+    page: RankPage,
+    saved_at: Instant,
+}
+
 pub struct HongGuoRealProvider {
     cookies: MemoryCookies,
     device_session: PlaybackDeviceSession,
@@ -551,6 +807,7 @@ pub struct HongGuoRealProvider {
     search_cache: Mutex<HashMap<String, ProgressiveFeedCache>>,
     detail_cache: Mutex<HashMap<String, CachedDetail>>,
     rendition_cache: Mutex<HashMap<String, CachedRenditions>>,
+    rank_cache: Mutex<HashMap<(String, usize), CachedRankPage>>,
 }
 
 impl Default for HongGuoRealProvider {
@@ -573,7 +830,65 @@ impl HongGuoRealProvider {
             search_cache: Mutex::new(HashMap::new()),
             detail_cache: Mutex::new(HashMap::new()),
             rendition_cache: Mutex::new(HashMap::new()),
+            rank_cache: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn fetch_rank_page(
+        &self,
+        board_id: &str,
+        page: usize,
+        force_refresh: bool,
+        request: Option<&RequestContext>,
+    ) -> Result<RankPage, String> {
+        if let Some(ctx) = request {
+            ctx.check()?;
+        }
+        let board = find_rank_board(board_id)?;
+        let page_num = page.clamp(1, MAX_RANK_PAGE_NUM);
+        let cache_key = (board.id.to_string(), page_num);
+        if !force_refresh {
+            if let Ok(cache) = self.rank_cache.lock() {
+                if let Some(entry) = cache.get(&cache_key) {
+                    if entry.saved_at.elapsed() < RANK_CACHE_TTL {
+                        return Ok(entry.page.clone());
+                    }
+                }
+            }
+        }
+        if let Some(ctx) = request {
+            ctx.check()?;
+        }
+        let url = if page_num <= 1 {
+            format!("{SITE}/rank/{}", board.id)
+        } else {
+            format!("{SITE}/rank/{}?page={page_num}", board.id)
+        };
+        let html = self.fetch_site_text(&url, true)?;
+        if let Some(ctx) = request {
+            ctx.check()?;
+        }
+        let router_data = extract_router_data(&html)?;
+        let parsed = parse_rank_page_data(&router_data, board, page_num)?;
+        if let Ok(mut cache) = self.rank_cache.lock() {
+            if cache.len() >= MAX_CACHED_RANK_PAGES && !cache.contains_key(&cache_key) {
+                if let Some(oldest) = cache
+                    .iter()
+                    .min_by_key(|(_, v)| v.saved_at)
+                    .map(|(k, _)| k.clone())
+                {
+                    cache.remove(&oldest);
+                }
+            }
+            cache.insert(
+                cache_key,
+                CachedRankPage {
+                    page: parsed.clone(),
+                    saved_at: Instant::now(),
+                },
+            );
+        }
+        Ok(parsed)
     }
 
     fn fetch_site_text(&self, url: &str, use_video_ua: bool) -> Result<String, String> {
@@ -1708,6 +2023,16 @@ impl ContentProvider for HongGuoRealProvider {
         self.fetch_series_detail(series_id, Some(request))
     }
 
+    fn rankings(
+        &self,
+        board_id: &str,
+        page: usize,
+        force_refresh: bool,
+        request: Option<&RequestContext>,
+    ) -> Result<RankPage, String> {
+        self.fetch_rank_page(board_id, page, force_refresh, request)
+    }
+
     fn resolve_episode(&self, series_id: &str, episode_id: &str) -> Result<MediaTarget, String> {
         self.resolve_episode_with_quality(series_id, episode_id, None)
     }
@@ -2244,5 +2569,74 @@ mod tests {
         assert_eq!(eps[1].id, "7710505735989251097");
         assert_eq!(eps[1].number, 2);
         assert_eq!(eps[1].title, "第 2 集 · 重逢");
+    }
+
+    #[test]
+    fn rank_page_parser_extracts_items_metrics_and_pagination() {
+        let router = serde_json::json!({
+            "loaderData": {
+                "rank_layout": null,
+                "rank_hot-drama/page": {
+                    "updatedText": "11月29日已更新·基于红果内观看/互动等综合热度排序",
+                    "pageNum": 1,
+                    "content": {
+                        "isSuccess": true,
+                        "pagination": { "pageNum": 1, "totalPages": 5 },
+                        "rankList": [
+                            {
+                                "id": "7711774188112972825",
+                                "seriesId": "7711774188112972825",
+                                "rank": 1,
+                                "title": "万妖图录传第十五季",
+                                "cover": "https://p6-novel.byteimg.com/novel-pic/abc~tplv-shrink:640:0.image",
+                                "primaryMetricText": "10790万热度",
+                                "scoreText": "9.2分",
+                                "favoriteText": "103.1万收藏",
+                                "likeText": "221.7万点赞",
+                                "statusTags": ["新剧"],
+                                "tags": ["漫剧", "玄幻"],
+                                "description": "九品巡天卫姜月初",
+                                "episodeCount": 187,
+                                "reservationOnly": false
+                            },
+                            {
+                                "seriesId": "7711747072818416665",
+                                "rank": 2,
+                                "title": "即将上线预约剧",
+                                "cover": "http://127.0.0.1/bad.jpg",
+                                "primaryMetricText": "88万预约",
+                                "episodeCount": 0,
+                                "reservationOnly": true
+                            },
+                            {
+                                "seriesId": "not_numeric",
+                                "rank": 3,
+                                "title": "ignored"
+                            }
+                        ]
+                    }
+                }
+            }
+        });
+        let board = find_rank_board("hot-drama").unwrap();
+        let page = parse_rank_page_data(&router, board, 1).unwrap();
+        assert_eq!(page.board_id, "hot-drama");
+        assert_eq!(page.board_title, "热播榜");
+        assert_eq!(page.page_num, 1);
+        assert_eq!(page.total_pages, 5);
+        assert_eq!(page.boards.len(), 10);
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].rank, 1);
+        assert_eq!(page.items[0].series.id, "7711774188112972825");
+        assert_eq!(page.items[0].primary_metric_text, "10790万热度");
+        assert_eq!(page.items[0].score_text, "9.2分");
+        assert_eq!(page.items[0].status_tags, vec!["新剧"]);
+        assert_eq!(page.items[0].series.episode_count, 187);
+        assert!(page.items[0].series.cover_url.is_some());
+        assert!(!page.items[0].reservation_only);
+        assert!(page.items[1].reservation_only);
+        assert!(page.items[1].series.cover_url.is_none());
+        assert_eq!(page.items[1].series.badge, "待上线 · 预约中");
+        assert!(find_rank_board("../etc/passwd").is_err());
     }
 }

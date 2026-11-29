@@ -13,6 +13,7 @@ import { DiscoveryHome } from "./DiscoveryHome";
 import { CoverImage } from "./CoverImage";
 import { SourceManagerModal } from "./SourceManagerModal";
 import { FavoritesView } from "./FavoritesView";
+import { RankingsView } from "./RankingsView";
 import { visibleCatalogProviders, visibleCatalogSeries } from "./discovery";
 import {
   filterEpisodes, summarizeEpisodes, type EpisodeOrder, type EpisodeStatusFilter,
@@ -37,7 +38,7 @@ interface Props {
   refreshSignal: number;
 }
 
-type NavMode = "home" | "browse" | "local" | "favorites" | "history";
+type NavMode = "home" | "browse" | "rankings" | "local" | "favorites" | "history";
 
 export function CatalogView({
   onPlay, onPlayLocal, onOpenLocalFile, playerError, onClearPlayerError, refreshSignal,
@@ -549,6 +550,10 @@ export function CatalogView({
               onClick={() => { setSourceId("all"); setGenreFilter("all"); setSearch(""); setInput(""); navigateTo("browse"); }}>
               片库
             </button>
+            <button type="button" className={!detail && mode === "rankings" ? "is-active" : ""}
+              onClick={() => navigateTo("rankings")}>
+              榜单
+            </button>
             <button type="button" className={!detail && mode === "local" ? "is-active" : ""}
               onClick={() => navigateTo("local")}>本地视频</button>
             <button type="button" className={!detail && mode === "favorites" ? "is-active" : ""}
@@ -970,6 +975,15 @@ export function CatalogView({
               setSourceModalOpen(true);
               return Promise.resolve();
             }}
+          />
+        ) : mode === "rankings" ? (
+          <RankingsView
+            busy={working}
+            favoriteIds={favoriteIds}
+            onToggleFavorite={toggleFavoriteSeries}
+            onSelectSeries={id => void showDetail(id)}
+            onQuickPlaySeries={series => void quickPlaySeries(series)}
+            onScrollTop={() => scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" })}
           />
         ) : mode === "favorites" ? (
           <FavoritesView

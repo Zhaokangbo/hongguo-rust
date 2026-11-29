@@ -284,6 +284,35 @@ pub async fn catalog_detail(
 }
 
 #[tauri::command]
+pub async fn catalog_rankings(
+    catalog: State<'_, Arc<CatalogService>>,
+    board_id: Option<String>,
+    page: Option<usize>,
+    force_refresh: Option<bool>,
+    request_id: Option<u64>,
+    timeout_ms: Option<u64>,
+) -> Result<crate::catalog::RankPage, String> {
+    let catalog = Arc::clone(catalog.inner());
+    let page = page.unwrap_or(1);
+    let force_refresh = force_refresh.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(request_id) = request_id {
+            catalog.rankings_with_request(
+                board_id.as_deref(),
+                page,
+                force_refresh,
+                request_id,
+                timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS),
+            )
+        } else {
+            catalog.rankings(board_id.as_deref(), page, force_refresh)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub fn catalog_cancel_request(catalog: State<'_, Arc<CatalogService>>, request_id: u64) -> bool {
     catalog.cancel_request(request_id)
 }

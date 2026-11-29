@@ -7,7 +7,7 @@ use super::manifest::{OwnedManifestProvider, OwnedManifestStore};
 use super::request::{RequestContext, RequestRegistry};
 use super::webdav::{WebDavProvider, WebDavStore};
 use super::{
-    ContentProvider, DanmakuItem, LocalDemoProvider, MediaTarget, QualityOption, Series,
+    ContentProvider, DanmakuItem, LocalDemoProvider, MediaTarget, QualityOption, RankPage, Series,
     SeriesDetail,
 };
 use crate::local_library::LocalLibrary;
@@ -184,6 +184,53 @@ impl CatalogService {
     ) -> Result<SeriesDetail, String> {
         let guard = self.requests.begin(request_id, timeout_ms)?;
         self.detail_inner(id, Some(guard.context()))
+    }
+
+    pub fn rankings(
+        &self,
+        board_id: Option<&str>,
+        page: usize,
+        force_refresh: bool,
+    ) -> Result<RankPage, String> {
+        self.rankings_inner(board_id, page, force_refresh, None)
+    }
+
+    pub fn rankings_with_request(
+        &self,
+        board_id: Option<&str>,
+        page: usize,
+        force_refresh: bool,
+        request_id: u64,
+        timeout_ms: u64,
+    ) -> Result<RankPage, String> {
+        let guard = self.requests.begin(request_id, timeout_ms)?;
+        self.rankings_inner(board_id, page, force_refresh, Some(guard.context()))
+    }
+
+    fn rankings_inner(
+        &self,
+        board_id: Option<&str>,
+        page: usize,
+        force_refresh: bool,
+        request: Option<&RequestContext>,
+    ) -> Result<RankPage, String> {
+        if let Some(ctx) = request {
+            ctx.check()?;
+        }
+        let provider = self.provider("hongguo")?;
+        let mut result = provider.rankings(
+            board_id.unwrap_or("hot-drama"),
+            page,
+            force_refresh,
+            request,
+        )?;
+        if let Some(ctx) = request {
+            ctx.check()?;
+        }
+        for item in &mut result.items {
+            item.series = scope_series(provider, item.series.clone())?;
+        }
+        Ok(result)
     }
 
     /// Existing M6 IPC still searches only the built-in demo source.

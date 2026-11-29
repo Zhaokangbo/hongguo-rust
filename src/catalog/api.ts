@@ -1,6 +1,6 @@
 import type {
   CatalogProvider, CatalogSearchPage, FavoriteSeries, LocalMedia, ManifestSubscriptionInfo,
-  ProviderEpisodeProgress, RecentCatalogEpisode, Series, SeriesDetail, WebDavStatus,
+  ProviderEpisodeProgress, RankPage, RecentCatalogEpisode, Series, SeriesDetail, WebDavStatus,
 } from "./types";
 
 export interface CatalogRequestOptions {
@@ -151,6 +151,14 @@ export function getCatalogSeries(
   seriesId: string, options?: CatalogRequestOptions,
 ): Promise<SeriesDetail> {
   return trackedInvoke<SeriesDetail>("catalog_detail", { seriesId }, options);
+}
+
+export function getCatalogRankings(
+  boardId = "hot-drama", page = 1, forceRefresh = false, options?: CatalogRequestOptions,
+): Promise<RankPage> {
+  return trackedInvoke<RankPage>("catalog_rankings", {
+    boardId, page, forceRefresh,
+  }, options);
 }
 
 export function playCatalogEpisode(seriesId: string, episodeId: string): Promise<number> {

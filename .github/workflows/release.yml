@@ -352,7 +352,8 @@ jobs:
           > macOS note: First launch on unsigned/ad-hoc builds may require right-click → Open (or \`xattr -cr /Applications/HongGuoRust.app\`).
 
           ### Highlights
-          - Cross-platform Windows / macOS (Apple Silicon & Intel) / Linux desktop releases
+          - Native HongGuo Rankings page covering all 10 official charts (热播榜 / 真人剧榜 / 漫剧榜 / AI剧榜 / 新剧榜 / 热搜榜 / 必看榜 / 收藏榜 / 臻果榜 / 预约榜) with Top 100 pagination, live heat/score metrics & one-click play
+          - Cross-platform Windows / macOS (Apple Silicon & Intel) / Linux desktop releases (with seamless Linux XWayland embedded playback & `.deb` GPL-3.0-only AppStream metadata)
           - Full episode directory resolution via App API (bypassing website 3-5 episode preview truncation, supporting up to 5,000 episodes)
           - Official HongGuo App QR-code login with encrypted local session storage (Windows DPAPI; macOS/Linux authenticated AES-128-CBC + SHA-512 MAC with \`0600\` permissions)
           - Bidirectional cloud sync: App favorites, watch history merge, live playback progress upload & App reservations
