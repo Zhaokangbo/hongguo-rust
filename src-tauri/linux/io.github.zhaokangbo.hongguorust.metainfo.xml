@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.zhaokangbo.hongguorust</id>
+  <metadata_license>FSFAP</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>HongGuoRust</name>
+  <summary>Open-source cross-platform desktop cinema and short drama player</summary>
+  <description>
+    <p>HongGuoRust is an open-source cross-platform desktop cinema and short drama player built with Rust, Tauri 2, libmpv and React.</p>
+  </description>
+  <url type="homepage">https://github.com/Zhaokangbo/hongguo-rust</url>
+  <url type="bugtracker">https://github.com/Zhaokangbo/hongguo-rust/issues</url>
+  <developer id="io.github.zhaokangbo">
+    <name>Zhaokangbo</name>
+  </developer>
+  <launchable type="desktop-id">HongGuoRust.desktop</launchable>
+</component>

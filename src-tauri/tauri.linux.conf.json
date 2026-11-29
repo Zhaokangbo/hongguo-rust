@@ -3,6 +3,11 @@
     "active": true,
     "targets": ["deb", "appimage"],
     "category": "Video",
+    "publisher": "Zhaokangbo",
+    "homepage": "https://github.com/Zhaokangbo/hongguo-rust",
+    "license": "GPL-3.0-only",
+    "licenseFile": "linux/copyright",
+    "copyright": "Copyright (c) 2026 Zhaokangbo",
     "shortDescription": "HongGuoRust Desktop Cinema & Short Drama Player",
     "longDescription": "Open-source cross-platform desktop cinema and short drama player built with Rust, Tauri 2, libmpv and React.",
     "fileAssociations": [
@@ -19,7 +24,10 @@
     },
     "linux": {
       "deb": {
-        "depends": ["libmpv2 | libmpv1", "libwebkit2gtk-4.1-0", "libgtk-3-0"]
+        "depends": ["libmpv2 | libmpv1", "libwebkit2gtk-4.1-0", "libgtk-3-0"],
+        "files": {
+          "/usr/share/metainfo/io.github.zhaokangbo.hongguorust.metainfo.xml": "linux/io.github.zhaokangbo.hongguorust.metainfo.xml"
+        }
       },
       "appimage": {
         "bundleMediaFramework": true

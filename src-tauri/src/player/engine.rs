@@ -220,7 +220,13 @@ impl Engine {
             #[cfg(target_os = "macos")]
             init.set_option("vo", "gpu-next,gpu")?;
             #[cfg(target_os = "linux")]
-            init.set_option("vo", "gpu-next,gpu,x11,wlshm")?;
+            {
+                if host != 0 {
+                    init.set_option("vo", "gpu,x11")?;
+                } else {
+                    init.set_option("vo", "gpu-next,gpu,wlshm,x11")?;
+                }
+            }
             Ok(())
         })
         .map_err(|e| native_error("initialize", e))?;

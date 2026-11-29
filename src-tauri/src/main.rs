@@ -64,8 +64,16 @@ fn main() {
         // On Wayland desktops with XWayland (`DISPLAY` present), prefer the X11 GDK
         // backend so `libmpv` embeds natively via `wid` inside the main window and
         // the transparent player overlay aligns pixel-accurately over the video.
+        // Removing `WAYLAND_DISPLAY` in our process prevents `libmpv` from opening
+        // a detached Wayland window that ignores the X11 `wid`.
         if std::env::var_os("GDK_BACKEND").is_none() && std::env::var_os("DISPLAY").is_some() {
             std::env::set_var("GDK_BACKEND", "x11");
+            std::env::remove_var("WAYLAND_DISPLAY");
+        }
+        // WebKit2GTK 4.1 DMABUF rendering often produces a blank white window under
+        // XWayland, VMware/VirtualBox and proprietary GPU drivers unless disabled.
+        if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
         }
     }
     let dir = std::env::var_os("HONGGUORUST_LOG_DIR")
