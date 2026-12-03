@@ -1771,28 +1771,15 @@ impl HongGuoRealProvider {
         let mut all_empty = true;
         let mut last_err = "hg_play: 播放接口暂时返回空响应，请稍后重试".to_string();
 
-        // 1. Primary v5 POST (Issue #179 / 0.16.30: reading.snssdk.com single-episode video_model/v1/, 7.4.7.32)
-        match self.fetch_v5_post_model(video_id, identity, PRIMARY_MODEL_HOST, true) {
-            ModelOutcome::Renditions(rows) => return Ok(rows),
-            ModelOutcome::EmptyResponse => {}
-            ModelOutcome::NoCompatibleRenditions => {
-                all_empty = false;
-                last_err = "hg_play: 当前集暂无兼容清晰度".into();
-            }
-            ModelOutcome::Failure(err) => {
-                all_empty = false;
-                last_err = err;
-            }
-        }
-
-        // 2. Issue #83 & #179 recovery: v5 GET video_tab across B -> HL -> LF routes
+        // 1. Prefer v5 GET `video_tab/multi_video_model/v1/` (7.4.7.32 Medusa v5):
+        //    returns the full multi-tier ladder up to 1080P (1080P/720P/540P/480P/360P).
         for &host in &ALT_MODEL_HOSTS[..3] {
             match self.fetch_v5_video_tab_model(video_id, identity, host) {
                 ModelOutcome::Renditions(rows) => return Ok(rows),
                 ModelOutcome::EmptyResponse => {}
                 ModelOutcome::NoCompatibleRenditions => {
                     all_empty = false;
-                    last_err = "hg_play: 备用接口仅返回不兼容编码".into();
+                    last_err = "hg_play: 播放接口仅返回不兼容编码".into();
                 }
                 ModelOutcome::Failure(err) => {
                     all_empty = false;
@@ -1801,8 +1788,14 @@ impl HongGuoRealProvider {
             }
         }
 
-        // 3. Final alternate host v5 POST fallback (LF -> sinfonlineb -> sinfonlinea)
-        for &host in &[ALT_MODEL_HOSTS[2], ALT_MODEL_HOSTS[0], ALT_MODEL_HOSTS[3]] {
+        // 2. Fallback: v5 POST single-episode `/novel/player/video_model/v1/` (Issue #179 / 0.16.30)
+        //    across primary reading.snssdk.com -> LF -> sinfonlineb -> sinfonlinea.
+        for &host in &[
+            PRIMARY_MODEL_HOST,
+            ALT_MODEL_HOSTS[2],
+            ALT_MODEL_HOSTS[0],
+            ALT_MODEL_HOSTS[3],
+        ] {
             match self.fetch_v5_post_model(video_id, identity, host, true) {
                 ModelOutcome::Renditions(rows) => return Ok(rows),
                 ModelOutcome::EmptyResponse => {}
@@ -2068,12 +2061,29 @@ impl ContentProvider for HongGuoRealProvider {
             return Err("hg_invalid_episode: 分集 ID 无效".into());
         }
         let rendition = self.resolve_rendition_for_quality(episode_id, quality)?;
-        let (loopback_url, token_header) = self.stream_proxy.open_rendition(&rendition)?;
+        let (loopback_url, token_header) = self
+            .stream_proxy
+            .open_rendition_cached(episode_id, &rendition)?;
         Ok(MediaTarget::LocalStream {
             url: loopback_url,
             token_header,
             stable_key: format!("hongguo:{series_id}:{episode_id}"),
         })
+    }
+
+    fn preload_series(&self, series_id: &str) -> Result<(), String> {
+        if !is_numeric_id(series_id) {
+            return Ok(());
+        }
+        let Some(detail) = self.fetch_series_detail(series_id, None)? else {
+            return Ok(());
+        };
+        let Some(first_ep) = detail.episodes.iter().find(|ep| ep.playable) else {
+            return Ok(());
+        };
+        let rendition = self.resolve_rendition_for_quality(&first_ep.id, None)?;
+        self.stream_proxy
+            .preload_rendition(&first_ep.id, &rendition)
     }
 
     fn episode_qualities(

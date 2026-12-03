@@ -1,4 +1,7 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent } from "react";
+import {
+  useCallback, useEffect, useRef, useState,
+  type PointerEvent, type WheelEvent,
+} from "react";
 import { createRoot } from "react-dom/client";
 import { getSnapshot, type PlayerSnapshot } from "./player/snapshot";
 import { persistLocalAutoNext, readPlayerPreferences } from "./player/preferences";
@@ -17,8 +20,17 @@ import {
 } from "./player/episodeQueue";
 import {
   dismissPlayerOverlay, fetchPlayerOverlayContext, isOverlayContext,
-  PLAYER_CONTEXT_EVENT, updatePlayerOverlayContext, type PlayerOverlayContext,
+  PLAYER_CONTEXT_EVENT, updatePlayerOverlayContext,
+  type OverlayDismissAction, type OverlayNavTarget, type PlayerOverlayContext,
 } from "./player/overlayContext";
+import {
+  mergeRecommendFeed, nextRecommendIndex, seriesToRecommendItem,
+  shouldPrefetchRecommendFeed, type RecommendFeedItem,
+} from "./player/recommendFeed";
+import {
+  catalogErrorMessage, getCatalogSeries, listFavoriteSeries, preloadCatalogSeries,
+  searchCatalogPage, setFavoriteSeries,
+} from "./catalog/api";
 import {
   DANMAKU_LANES, fetchEpisodeDanmaku, fetchEpisodeQualities, pickDanmakuLane,
   type ActiveDanmaku, type DanmakuItem, type QualityOption,
@@ -30,6 +42,15 @@ const DANMAKU_OPACITIES = [
   { label: "清晰 (95%)", value: 0.95 },
   { label: "适中 (75%)", value: 0.75 },
   { label: "柔和 (50%)", value: 0.5 },
+];
+const RECOMMEND_NAV_ITEMS: Array<{ id: OverlayNavTarget; label: string }> = [
+  { id: "recommend", label: "推荐" },
+  { id: "home", label: "首页" },
+  { id: "browse", label: "片库" },
+  { id: "rankings", label: "榜单" },
+  { id: "local", label: "本地视频" },
+  { id: "favorites", label: "我的收藏" },
+  { id: "history", label: "观看历史" },
 ];
 
 function formatClock(value?: number): string {
@@ -45,7 +66,7 @@ function formatClock(value?: number): string {
 }
 
 type PopoverKind = "none" | "speed" | "tracks" | "quality" | "danmaku" | "shortcuts";
-type PulseKind = "play" | "pause" | "back" | "forward" | "mute" | "volume";
+type PulseKind = "play" | "pause" | "back" | "forward" | "mute" | "volume" | "info";
 
 interface PulseState {
   id: number;
@@ -124,6 +145,18 @@ function OverlayApp() {
   const transitionRef = useRef(false);
   const shortcutFlightRef = useRef(false);
   const consumedEofRef = useRef<number | null>(null);
+
+  // Recommend swipe feed state
+  const [switchingTitle, setSwitchingTitle] = useState("");
+  const [descExpanded, setDescExpanded] = useState(false);
+  const [favoriteIds, setFavoriteIds] = useState<Set<string>>(() => new Set());
+  const [favoriteBusy, setFavoriteBusy] = useState(false);
+  const [dragDeltaY, setDragDeltaY] = useState(0);
+  const wheelLockUntilRef = useRef(0);
+  const prefetchFlightRef = useRef(false);
+  const preloadedSeriesRef = useRef<Map<string, number>>(new Map());
+  const dragStartRef = useRef<{ x: number; y: number; pointerId: number } | null>(null);
+  const dragSuppressedClickRef = useRef(false);
 
   const showPulse = useCallback((kind: PulseKind, label?: string) => {
     const id = ++pulseCounterRef.current;
@@ -268,8 +301,11 @@ function OverlayApp() {
   const progressRatio = duration > 0 ? Math.min(100, Math.max(0, (displayPosition / duration) * 100)) : 0;
   nativeSessionRef.current = snapshot?.sessionId ?? null;
 
+  const isRecommend = context?.kind === "recommend";
+  const isSeriesLike = context?.kind === "series" || context?.kind === "recommend";
+
   // Derived episode queue / local playlist
-  const episodeQueue: EpisodeQueue | null = context?.kind === "series" ? {
+  const episodeQueue: EpisodeQueue | null = isSeriesLike && context ? {
     seriesId: context.seriesId,
     seriesTitle: context.seriesTitle,
     episodes: context.episodes,
@@ -283,6 +319,25 @@ function OverlayApp() {
     origin: context.origin,
     sessionId: context.sessionId,
   } : null;
+
+  const currentRecommendItem: RecommendFeedItem | null = context?.kind === "recommend"
+    ? (context.feed[context.feedIndex] ?? null)
+    : null;
+
+  // Reset expanded synopsis whenever the active drama changes.
+  useEffect(() => {
+    setDescExpanded(false);
+  }, [context?.kind === "recommend" ? context.seriesId : ""]);
+
+  // Sync user favorites while in Recommend mode.
+  useEffect(() => {
+    if (!isRecommend) return;
+    let alive = true;
+    void listFavoriteSeries().then(items => {
+      if (alive) setFavoriteIds(new Set(items.map(item => item.id)));
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [isRecommend]);
 
   // Load media tracks for active session.
   useEffect(() => {
@@ -303,8 +358,8 @@ function OverlayApp() {
     return () => { trackGenerationRef.current++; };
   }, [connected, context, snapshot?.sessionId, snapshot?.state]);
 
-  const activeSeriesId = context?.kind === "series" ? context.seriesId : null;
-  const activeEpisodeId = context?.kind === "series" ? context.episodes[context.index]?.id ?? null : null;
+  const activeSeriesId = isSeriesLike && context ? context.seriesId : null;
+  const activeEpisodeId = isSeriesLike && context ? context.episodes[context.index]?.id ?? null : null;
 
   // Load available quality tiers for active series episode.
   useEffect(() => {
@@ -406,7 +461,7 @@ function OverlayApp() {
   }, []);
 
   const switchQuality = useCallback(async (quality: number) => {
-    if (context?.kind !== "series" || transitionRef.current || busy || qualityBusy) return;
+    if (!isSeriesLike || !context || transitionRef.current || busy || qualityBusy) return;
     const episode = context.episodes[context.index];
     if (!episode) return;
     transitionRef.current = true;
@@ -442,7 +497,7 @@ function OverlayApp() {
       setQualityBusy(false);
       setBusy(false);
     }
-  }, [context, busy, qualityBusy, position, revealHud]);
+  }, [isSeriesLike, context, busy, qualityBusy, position, revealHud]);
 
   // Thumbnail hover preview fetch.
   const previewEnabled = seekable;
@@ -512,13 +567,13 @@ function OverlayApp() {
     if (ok) setFullscreen(target);
   }, [invokePlayer]);
 
-  const handleDismiss = useCallback(async () => {
+  const handleDismiss = useCallback(async (action?: OverlayDismissAction) => {
     if (transitionRef.current) return;
     transitionRef.current = true;
     try {
       setDrawerOpen(false);
       setPopover("none");
-      await dismissPlayerOverlay();
+      await dismissPlayerOverlay(action);
       setContext(null);
     } catch (reason) {
       setCommandError(String(reason));
@@ -528,7 +583,7 @@ function OverlayApp() {
   }, []);
 
   const openSeriesEpisode = useCallback(async (targetIndex: number) => {
-    if (context?.kind !== "series" || transitionRef.current || busy) return;
+    if (!isSeriesLike || !context || transitionRef.current || busy) return;
     const episode = context.episodes[targetIndex];
     if (!episode || episode.playable === false) return;
     transitionRef.current = true;
@@ -554,12 +609,209 @@ function OverlayApp() {
       await updatePlayerOverlayContext(nextContext);
       revealHud();
     } catch (reason) {
-      setCommandError(String(reason));
+      setCommandError(catalogErrorMessage(reason));
     } finally {
       transitionRef.current = false;
       setBusy(false);
     }
-  }, [context, busy, revealHud]);
+  }, [isSeriesLike, context, busy, revealHud]);
+
+  const prefetchMoreRecommend = useCallback(async (
+    feed: RecommendFeedItem[],
+    nextOffset: number | null,
+  ): Promise<{ feed: RecommendFeedItem[]; nextOffset: number | null }> => {
+    if (nextOffset === null || prefetchFlightRef.current) {
+      return { feed, nextOffset };
+    }
+    prefetchFlightRef.current = true;
+    try {
+      const page = await searchCatalogPage("", "hongguo", nextOffset, 24);
+      const converted = page.items
+        .map(seriesToRecommendItem)
+        .filter((item): item is RecommendFeedItem => item !== null);
+      const merged = mergeRecommendFeed(feed, converted);
+      const resolvedNext = page.nextOffset !== null && merged.length > feed.length
+        ? page.nextOffset
+        : null;
+      return { feed: merged, nextOffset: resolvedNext };
+    } catch {
+      return { feed, nextOffset };
+    } finally {
+      prefetchFlightRef.current = false;
+    }
+  }, []);
+
+  // Proactively warm up the next 2 recommended dramas (detail + 1080P stream + 512 KiB MP4 prefix)
+  // in RAM while the user watches the current drama so swiping down feels near-instant.
+  useEffect(() => {
+    if (context?.kind !== "recommend") return;
+    const next1 = context.feed[context.feedIndex + 1];
+    const next2 = context.feed[context.feedIndex + 2];
+    const ttlMs = 4 * 60 * 1000;
+
+    const triggerPreload = (id: string) => {
+      const now = Date.now();
+      const prev = preloadedSeriesRef.current.get(id);
+      if (prev && now - prev < ttlMs) return;
+      preloadedSeriesRef.current.set(id, now);
+      void preloadCatalogSeries(id).catch(() => {
+        preloadedSeriesRef.current.delete(id);
+      });
+    };
+
+    const timers: number[] = [];
+    if (next1?.id) {
+      timers.push(window.setTimeout(() => triggerPreload(next1.id), 120));
+    }
+    if (next2?.id) {
+      timers.push(window.setTimeout(() => triggerPreload(next2.id), 750));
+    }
+    return () => {
+      for (const t of timers) window.clearTimeout(t);
+    };
+  }, [context?.kind, context?.kind === "recommend" ? context.feedIndex : -1, context?.kind === "recommend" ? context.feed.length : 0]);
+
+  // Proactively prefetch more HongGuo dramas as user approaches the end of the feed.
+  useEffect(() => {
+    if (context?.kind !== "recommend") return;
+    if (!shouldPrefetchRecommendFeed(context.feedIndex, context.feed.length, context.nextOffset !== null)) {
+      return;
+    }
+    let alive = true;
+    const baseOffset = context.nextOffset;
+    void prefetchMoreRecommend(context.feed, baseOffset).then(result => {
+      if (!alive || result.feed.length <= context.feed.length) return;
+      setContext(curr => {
+        if (!curr || curr.kind !== "recommend") return curr;
+        const merged = mergeRecommendFeed(curr.feed, result.feed);
+        const updated: PlayerOverlayContext = {
+          ...curr,
+          feed: merged,
+          nextOffset: result.nextOffset,
+        };
+        void updatePlayerOverlayContext(updated).catch(() => {});
+        return updated;
+      });
+    });
+    return () => { alive = false; };
+  }, [context, prefetchMoreRecommend]);
+
+  const switchRecommendDrama = useCallback(async (delta: number) => {
+    if (context?.kind !== "recommend" || transitionRef.current || busy) return;
+    let workingFeed = context.feed;
+    let workingNextOffset = context.nextOffset;
+    let targetIndex = nextRecommendIndex(context.feedIndex, delta, workingFeed.length);
+
+    if (delta < 0 && context.feedIndex === 0) {
+      showPulse("info", "已是第一部推荐");
+      revealHud();
+      return;
+    }
+
+    if (delta > 0 && targetIndex === context.feedIndex) {
+      if (workingNextOffset !== null) {
+        setSwitchingTitle("正在加载更多推荐…");
+        const more = await prefetchMoreRecommend(workingFeed, workingNextOffset);
+        workingFeed = more.feed;
+        workingNextOffset = more.nextOffset;
+        targetIndex = nextRecommendIndex(context.feedIndex, delta, workingFeed.length);
+      }
+      if (targetIndex === context.feedIndex) {
+        setSwitchingTitle("");
+        showPulse("info", "已刷完当前推荐");
+        revealHud();
+        return;
+      }
+    }
+
+    const targetItem = workingFeed[targetIndex];
+    if (!targetItem) return;
+
+    transitionRef.current = true;
+    setBusy(true);
+    setCommandError("");
+    setDrawerOpen(false);
+    setPopover("none");
+    setSwitchingTitle(targetItem.title);
+
+    try {
+      const core = window.__TAURI__?.core;
+      if (!core) throw new Error("桌面桥接不可用");
+      const detail = await getCatalogSeries(targetItem.id);
+      const epIdx = detail.episodes.findIndex(ep => ep.playable !== false);
+      if (epIdx < 0) {
+        throw new Error("该剧暂无可播放剧集，请继续下滑切换");
+      }
+      const firstEp = detail.episodes[epIdx];
+      const sessionId = await core.invoke<number>("catalog_play_episode", {
+        seriesId: detail.series.id,
+        episodeId: firstEp.id,
+      });
+      if (!Number.isSafeInteger(sessionId) || sessionId <= 0) {
+        throw new Error("切换推荐播放失败");
+      }
+
+      const enrichedFeed = workingFeed.map((item, idx) => (
+        idx === targetIndex
+          ? {
+              ...item,
+              title: detail.series.title || item.title,
+              description: detail.series.description || item.description,
+              genre: detail.series.genre || item.genre,
+              badge: detail.series.badge || item.badge,
+              coverUrl: detail.series.coverUrl ?? item.coverUrl ?? null,
+              episodeCount: detail.episodes.length || item.episodeCount,
+            }
+          : item
+      ));
+
+      const nextContext: PlayerOverlayContext = {
+        kind: "recommend",
+        seriesId: detail.series.id,
+        seriesTitle: detail.series.title || targetItem.title,
+        episodes: detail.episodes,
+        index: epIdx,
+        sessionId,
+        feed: enrichedFeed,
+        feedIndex: targetIndex,
+        nextOffset: workingNextOffset,
+      };
+      setContext(nextContext);
+      await updatePlayerOverlayContext(nextContext);
+      showPulse("info", `${delta > 0 ? "↓ 下一部" : "↑ 上一部"} · ${nextContext.seriesTitle}`);
+      revealHud();
+    } catch (reason) {
+      // Advance feedIndex even on error so "跳过看下一部" keeps moving forward smoothly.
+      const fallbackContext: PlayerOverlayContext = {
+        ...context,
+        feed: workingFeed,
+        feedIndex: targetIndex,
+        nextOffset: workingNextOffset,
+      };
+      setContext(fallbackContext);
+      setCommandError(catalogErrorMessage(reason));
+    } finally {
+      setSwitchingTitle("");
+      transitionRef.current = false;
+      setBusy(false);
+    }
+  }, [context, busy, prefetchMoreRecommend, showPulse, revealHud]);
+
+  const toggleRecommendFavorite = useCallback(async () => {
+    if (context?.kind !== "recommend" || favoriteBusy) return;
+    const seriesId = context.seriesId;
+    const nextFav = !favoriteIds.has(seriesId);
+    setFavoriteBusy(true);
+    try {
+      const updated = await setFavoriteSeries(seriesId, nextFav);
+      setFavoriteIds(new Set(updated.map(item => item.id)));
+      showPulse("info", nextFav ? "已加入收藏" : "已取消收藏");
+    } catch (reason) {
+      setCommandError(catalogErrorMessage(reason));
+    } finally {
+      setFavoriteBusy(false);
+    }
+  }, [context, favoriteBusy, favoriteIds, showPulse]);
 
   const openLocalIndex = useCallback(async (targetIndex: number) => {
     if (context?.kind !== "local" || transitionRef.current || busy) return;
@@ -598,6 +850,21 @@ function OverlayApp() {
     consumedEofRef.current = localPlaylist.sessionId;
     void openLocalIndex(nextIndex);
   }, [localPlaylist, snapshot, autoNext, busy, openLocalIndex]);
+
+  // Recommend mode: automatically continue to next episode (or next drama on final episode) at natural EOF.
+  useEffect(() => {
+    if (context?.kind !== "recommend" || transitionRef.current || busy) return;
+    if (!currentEpisodeEnded(episodeQueue, snapshot)) return;
+    if (consumedEofRef.current === context.sessionId) return;
+    consumedEofRef.current = context.sessionId;
+    const nextEpisode = adjacentEpisode(episodeQueue, 1);
+    if (nextEpisode && nextEpisode.episode.playable !== false) {
+      showPulse("info", `连播 · 第 ${nextEpisode.episode.number} 集`);
+      void openSeriesEpisode(nextEpisode.index);
+    } else {
+      void switchRecommendDrama(1);
+    }
+  }, [context, episodeQueue, snapshot, busy, showPulse, openSeriesEpisode, switchRecommendDrama]);
 
   const selectMediaTrack = useCallback(async (kind: TrackKind, value: string) => {
     const id = snapshot?.sessionId;
@@ -680,6 +947,22 @@ function OverlayApp() {
       }
       const target = event.target instanceof Element ? event.target : null;
       const editable = target?.closest("input,textarea,select,button,a,summary,[contenteditable='true'],[role='textbox'],[role='searchbox'],[role='button'],[role='link'],[role='slider']");
+      if (
+        isRecommend
+        && !editable
+        && !drawerOpen
+        && popover === "none"
+        && !event.ctrlKey
+        && !event.altKey
+        && !event.metaKey
+        && !event.repeat
+        && (event.key === "ArrowDown" || event.key === "PageDown" || event.key === "ArrowUp" || event.key === "PageUp")
+      ) {
+        event.preventDefault();
+        const delta = event.key === "ArrowDown" || event.key === "PageDown" ? 1 : -1;
+        void switchRecommendDrama(delta);
+        return;
+      }
       const action = resolvePlayerShortcut({
         key: event.key,
         ctrlKey: event.ctrlKey,
@@ -709,10 +992,63 @@ function OverlayApp() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [popover, drawerOpen, fullscreen, connected, controllable, snapshot?.positionSec,
-      snapshot?.durationSec, volume, runShortcut, handleDismiss, revealHud]);
+  }, [isRecommend, popover, drawerOpen, fullscreen, connected, controllable, snapshot?.positionSec,
+      snapshot?.durationSec, volume, runShortcut, handleDismiss, revealHud, switchRecommendDrama]);
+
+  function onOverlayWheel(event: WheelEvent<HTMLDivElement>) {
+    if (!isRecommend || drawerOpen || popover !== "none") return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest(".nf-drawer,.nf-popover,.nf-shortcuts-modal,.nf-rec-desc-scroll")) return;
+    const now = performance.now();
+    if (now < wheelLockUntilRef.current || transitionRef.current || busy) return;
+    if (Math.abs(event.deltaY) < 28) return;
+    wheelLockUntilRef.current = now + 680;
+    void switchRecommendDrama(event.deltaY > 0 ? 1 : -1);
+  }
+
+  function onStagePointerDown(event: PointerEvent<HTMLDivElement>) {
+    if (!isRecommend || event.button !== 0 || drawerOpen || popover !== "none") return;
+    dragStartRef.current = { x: event.clientX, y: event.clientY, pointerId: event.pointerId };
+    dragSuppressedClickRef.current = false;
+    setDragDeltaY(0);
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {}
+  }
+
+  function onStagePointerMove(event: PointerEvent<HTMLDivElement>) {
+    const start = dragStartRef.current;
+    if (!start || start.pointerId !== event.pointerId) return;
+    const dy = event.clientY - start.y;
+    const dx = event.clientX - start.x;
+    if (Math.abs(dy) > 16 && Math.abs(dy) > Math.abs(dx)) {
+      setDragDeltaY(Math.max(-140, Math.min(140, dy)));
+    }
+  }
+
+  function finishStageDrag(event: PointerEvent<HTMLDivElement>, cancelled: boolean) {
+    const start = dragStartRef.current;
+    if (!start || start.pointerId !== event.pointerId) return;
+    dragStartRef.current = null;
+    try {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      }
+    } catch {}
+    const dy = event.clientY - start.y;
+    const dx = event.clientX - start.x;
+    setDragDeltaY(0);
+    if (!cancelled && Math.abs(dy) >= 65 && Math.abs(dy) > Math.abs(dx) * 1.15) {
+      dragSuppressedClickRef.current = true;
+      void switchRecommendDrama(dy < 0 ? 1 : -1);
+    }
+  }
 
   function onStageClick() {
+    if (dragSuppressedClickRef.current) {
+      dragSuppressedClickRef.current = false;
+      return;
+    }
     if (popover !== "none") {
       setPopover("none");
       return;
@@ -766,13 +1102,13 @@ function OverlayApp() {
     || drawerOpen || popover !== "none" || hoverChrome || seekPreview !== null;
   const chromeVisible = hudVisible || pinHud;
 
-  const headingTitle = context?.kind === "series"
+  const headingTitle = isSeriesLike && context
     ? context.seriesTitle
     : context?.kind === "local"
       ? (context.titles[String(context.ids[context.index])] || snapshot?.filename || "本地视频")
       : ((context?.title && context.title !== "本地视频" ? context.title : snapshot?.filename) || "本地视频");
 
-  const headingSubtitle = context?.kind === "series"
+  const headingSubtitle = isSeriesLike && context
     ? (() => {
         const ep = context.episodes[context.index];
         if (!ep) return "";
@@ -789,16 +1125,28 @@ function OverlayApp() {
   const hasTracks = Boolean(mediaTracks && (mediaTracks.audio.length > 1 || mediaTracks.subtitles.length > 0));
   const activeQuality = qualities.find(q => q.selected) ?? qualities[0] ?? null;
   const isHongGuoSeries = Boolean(activeSeriesId && activeSeriesId.startsWith("hongguo:"));
+  const isCurrentFavorited = Boolean(activeSeriesId && favoriteIds.has(activeSeriesId));
+  const currentEpisode = isSeriesLike && context ? context.episodes[context.index] ?? null : null;
 
   return (
     <div
-      className={"nf-overlay" + (chromeVisible ? " is-chrome-visible" : " is-chrome-hidden")}
+      className={
+        "nf-overlay"
+        + (isRecommend ? " is-recommend" : "")
+        + (fullscreen ? " is-fullscreen" : "")
+        + (chromeVisible ? " is-chrome-visible" : " is-chrome-hidden")
+      }
       onPointerMove={revealHud}
       onPointerDown={revealHud}
+      onWheel={onOverlayWheel}
     >
       {/* Clickable transparent video surface */}
       <div
         className="nf-stage"
+        onPointerDown={onStagePointerDown}
+        onPointerMove={onStagePointerMove}
+        onPointerUp={event => finishStageDrag(event, false)}
+        onPointerCancel={event => finishStageDrag(event, true)}
         onClick={onStageClick}
         onDoubleClick={onStageDoubleClick}
       />
@@ -829,23 +1177,40 @@ function OverlayApp() {
         </div>
       )}
 
+      {/* Drag gesture indicator & switching banner (Recommend mode) */}
+      {isRecommend && Math.abs(dragDeltaY) >= 24 && (
+        <div className={"nf-rec-drag-hint" + (Math.abs(dragDeltaY) >= 65 ? " is-armed" : "")} aria-hidden="true">
+          {dragDeltaY < 0
+            ? (Math.abs(dragDeltaY) >= 65 ? "松开切换下一部 ↓" : "继续上滑切换下一部")
+            : (Math.abs(dragDeltaY) >= 65 ? "松开返回上一部 ↑" : "继续下滑返回上一部")}
+        </div>
+      )}
+
+      {isRecommend && switchingTitle && (
+        <div className="nf-rec-switch-banner" role="status">
+          <span className="nf-rec-mini-spin" aria-hidden="true" />
+          <span>正在切换 · {switchingTitle}</span>
+        </div>
+      )}
+
       {/* Center transient HUD pulse */}
       {pulse && (
-        <div key={pulse.id} className="nf-pulse" aria-hidden="true">
+        <div key={pulse.id} className={"nf-pulse" + (pulse.kind === "info" ? " is-info" : "")} aria-hidden="true">
           {pulse.kind === "play" && (
             <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z" fill="currentColor" /></svg>
           )}
           {pulse.kind === "pause" && (
             <svg viewBox="0 0 24 24"><path d="M6 5h4v14H6zm8 0h4v14h-4z" fill="currentColor" /></svg>
           )}
-          {(pulse.kind === "back" || pulse.kind === "forward" || pulse.kind === "mute" || pulse.kind === "volume") && (
+          {(pulse.kind === "back" || pulse.kind === "forward" || pulse.kind === "mute"
+            || pulse.kind === "volume" || pulse.kind === "info") && (
             <span>{pulse.label}</span>
           )}
         </div>
       )}
 
       {/* Center Netflix red buffering spinner */}
-      {isLoading && !playbackError && (
+      {(isLoading || Boolean(switchingTitle)) && !playbackError && (
         <div className="nf-spinner-wrap" role="status" aria-label="正在缓冲">
           <span className="nf-spinner" />
         </div>
@@ -857,8 +1222,14 @@ function OverlayApp() {
           <h3>播放遇到问题</h3>
           <p>{playbackError || "当前剧集未能正常播放，你可以重试或切换其他剧集。"}</p>
           <div className="nf-center-actions">
-            {context?.kind === "series" && (
+            {isRecommend && (
               <button type="button" className="nf-btn-white" disabled={busy}
+                onClick={() => void switchRecommendDrama(1)}>
+                跳过看下一部
+              </button>
+            )}
+            {isSeriesLike && context && (
+              <button type="button" className={isRecommend ? "nf-btn-glass" : "nf-btn-white"} disabled={busy}
                 onClick={() => void openSeriesEpisode(context.index)}>
                 重试本集
               </button>
@@ -870,13 +1241,13 @@ function OverlayApp() {
               </button>
             )}
             <button type="button" className="nf-btn-glass" onClick={() => void handleDismiss()}>
-              返回片库
+              {isRecommend ? "退出刷剧" : "返回片库"}
             </button>
           </div>
         </div>
       )}
 
-      {!playbackError && !seriesFailed && (seriesEnded || (isEnded && context?.kind !== "local")) && (
+      {!playbackError && !seriesFailed && !isRecommend && (seriesEnded || (isEnded && context?.kind !== "local")) && (
         <div className="nf-center-card" role="status">
           <span className="nf-center-kicker">{context?.kind === "series" && nextEp ? "即将观看" : "播放结束"}</span>
           <h3>
@@ -907,55 +1278,255 @@ function OverlayApp() {
 
       {/* Top Gradient Header */}
       <header
-        className="nf-top-bar"
+        className={"nf-top-bar" + (isRecommend ? " is-recommend-bar" : "")}
         onPointerEnter={() => setHoverChrome(true)}
         onPointerLeave={() => setHoverChrome(false)}
       >
-        <div className="nf-top-left">
+        {isRecommend && context ? (
+          <>
+            <div className="nf-top-left nf-rec-nav-wrap">
+              <button
+                type="button"
+                className="nf-rec-brand"
+                title="退出沉浸刷剧"
+                onClick={() => void handleDismiss({ nav: "recommend" })}
+              >
+                HONGGUO
+              </button>
+              <nav className="nf-rec-nav" aria-label="应用主导航">
+                {RECOMMEND_NAV_ITEMS.map(item => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={"nf-rec-nav-btn" + (item.id === "recommend" ? " is-active" : "")}
+                    onClick={() => {
+                      if (item.id !== "recommend") {
+                        void handleDismiss({ nav: item.id });
+                      }
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </nav>
+            </div>
+            <div className="nf-top-right">
+              <span className="nf-rec-counter" title="使用鼠标滚轮、方向键 ↑↓ 或上下拖动切换推荐短剧">
+                推荐 · 第 {context.feedIndex + 1} 部
+              </span>
+              <button
+                type="button"
+                className={"nf-icon-btn" + (popover === "shortcuts" ? " is-active" : "")}
+                aria-label="快捷键说明"
+                title="快捷键 (?)"
+                onClick={() => setPopover(p => (p === "shortcuts" ? "none" : "shortcuts"))}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="2.5" y="5.5" width="19" height="13" rx="2.5" fill="none" stroke="currentColor" strokeWidth="1.8" />
+                  <path d="M6.5 9.5h1.5M10.5 9.5h1.5M14.5 9.5h1.5M7 14.5h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                </svg>
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="nf-top-left">
+              <button
+                type="button"
+                className="nf-icon-btn nf-back-btn"
+                aria-label="返回片库"
+                title="返回片库 (Esc)"
+                onClick={() => void handleDismiss()}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M19 12H5m0 0 7 7m-7-7 7-7" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+              <div className="nf-title-stack">
+                <strong title={headingTitle}>{headingTitle}</strong>
+                {headingSubtitle && <span title={headingSubtitle}>{headingSubtitle}</span>}
+              </div>
+            </div>
+
+            <div className="nf-top-right">
+              {context?.kind === "series" && (
+                <button
+                  type="button"
+                  className={"nf-pill-btn" + (drawerOpen ? " is-active" : "")}
+                  onClick={() => { setPopover("none"); setDrawerOpen(v => !v); }}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+                  </svg>
+                  选集 ({context.index + 1}/{context.episodes.length})
+                </button>
+              )}
+              <button
+                type="button"
+                className={"nf-icon-btn" + (popover === "shortcuts" ? " is-active" : "")}
+                aria-label="快捷键说明"
+                title="快捷键 (?)"
+                onClick={() => setPopover(p => (p === "shortcuts" ? "none" : "shortcuts"))}
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <rect x="2.5" y="5.5" width="19" height="13" rx="2.5" fill="none" stroke="currentColor" strokeWidth="1.8" />
+                  <path d="M6.5 9.5h1.5M10.5 9.5h1.5M14.5 9.5h1.5M7 14.5h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+                </svg>
+              </button>
+            </div>
+          </>
+        )}
+      </header>
+
+      {/* Recommend Mode: Bottom-left drama metadata panel */}
+      {isRecommend && context && (
+        <section
+          className={"nf-rec-info" + (chromeVisible ? " is-lifted" : "")}
+          aria-label="当前推荐短剧信息"
+          onPointerEnter={() => setHoverChrome(true)}
+          onPointerLeave={() => setHoverChrome(false)}
+        >
+          <div className="nf-rec-tags">
+            {currentRecommendItem?.rank && currentRecommendItem.rank <= 10 && (
+              <span className="nf-rec-pill is-rank">热播 TOP {currentRecommendItem.rank}</span>
+            )}
+            {currentRecommendItem?.metricText && (
+              <span className="nf-rec-pill is-hot">{currentRecommendItem.metricText}</span>
+            )}
+            {currentRecommendItem?.genre && (
+              <span className="nf-rec-pill">{currentRecommendItem.genre}</span>
+            )}
+            <span className="nf-rec-pill">
+              {currentEpisode ? `第 ${currentEpisode.number} 集` : "第 1 集"} / 共 {context.episodes.length} 集
+            </span>
+          </div>
           <button
             type="button"
-            className="nf-icon-btn nf-back-btn"
-            aria-label="返回片库"
-            title="返回片库 (Esc)"
-            onClick={() => void handleDismiss()}
+            className="nf-rec-title-btn"
+            title="查看剧集详情与全部选集"
+            onClick={() => void handleDismiss({ detailSeriesId: context.seriesId })}
           >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M19 12H5m0 0 7 7m-7-7 7-7" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+            {context.seriesTitle}
           </button>
-          <div className="nf-title-stack">
-            <strong title={headingTitle}>{headingTitle}</strong>
-            {headingSubtitle && <span title={headingSubtitle}>{headingSubtitle}</span>}
-          </div>
-        </div>
-
-        <div className="nf-top-right">
-          {context?.kind === "series" && (
+          {currentRecommendItem?.description && (
             <button
               type="button"
-              className={"nf-pill-btn" + (drawerOpen ? " is-active" : "")}
-              onClick={() => { setPopover("none"); setDrawerOpen(v => !v); }}
+              className={"nf-rec-desc" + (descExpanded ? " is-expanded nf-rec-desc-scroll" : "")}
+              onClick={() => setDescExpanded(v => !v)}
+              title={descExpanded ? "点击收起简介" : "点击展开完整简介"}
             >
-              <svg viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-              </svg>
-              选集 ({context.index + 1}/{context.episodes.length})
+              {currentRecommendItem.description}
             </button>
           )}
+          <div className="nf-rec-swipe-tip">
+            滚轮 / ↑↓ / 上下滑动切换推荐 · 点击画面暂停
+          </div>
+        </section>
+      )}
+
+      {/* Recommend Mode: Right-side Douyin/HongGuo vertical action rail */}
+      {isRecommend && context && !drawerOpen && (
+        <aside
+          className="nf-rec-rail"
+          aria-label="推荐快捷操作"
+          onPointerEnter={() => setHoverChrome(true)}
+          onPointerLeave={() => setHoverChrome(false)}
+        >
+          <div className="nf-rec-stepper">
+            <button
+              type="button"
+              className="nf-rec-rail-btn is-compact"
+              disabled={busy || context.feedIndex <= 0}
+              aria-label="上一部推荐"
+              title="上一部 (↑ / 向上滚动)"
+              onClick={() => void switchRecommendDrama(-1)}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M6 14l6-6 6 6" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              className="nf-rec-rail-btn is-compact"
+              disabled={busy}
+              aria-label="下一部推荐"
+              title="下一部 (↓ / 向下滚动)"
+              onClick={() => void switchRecommendDrama(1)}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M6 10l6 6 6-6" fill="none" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+            </button>
+          </div>
+
           <button
             type="button"
-            className={"nf-icon-btn" + (popover === "shortcuts" ? " is-active" : "")}
-            aria-label="快捷键说明"
-            title="快捷键 (?)"
-            onClick={() => setPopover(p => (p === "shortcuts" ? "none" : "shortcuts"))}
+            className={"nf-rec-rail-btn" + (isCurrentFavorited ? " is-favorited" : "")}
+            disabled={favoriteBusy}
+            aria-label={isCurrentFavorited ? "取消收藏" : "收藏本剧"}
+            title={isCurrentFavorited ? "取消收藏" : "收藏本剧"}
+            onClick={() => void toggleRecommendFavorite()}
           >
             <svg viewBox="0 0 24 24" aria-hidden="true">
-              <rect x="2.5" y="5.5" width="19" height="13" rx="2.5" fill="none" stroke="currentColor" strokeWidth="1.8" />
-              <path d="M6.5 9.5h1.5M10.5 9.5h1.5M14.5 9.5h1.5M7 14.5h10" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+              <path
+                d="M12 3.5l2.6 5.3 5.9.9-4.3 4.2 1 5.9L12 17l-5.2 2.8 1-5.9-4.3-4.2 5.9-.9L12 3.5z"
+                fill={isCurrentFavorited ? "currentColor" : "none"}
+                stroke="currentColor"
+                strokeWidth="1.9"
+                strokeLinejoin="round"
+              />
             </svg>
+            <span>{isCurrentFavorited ? "已收藏" : "收藏"}</span>
           </button>
+
+          <button
+            type="button"
+            className="nf-rec-rail-btn"
+            aria-label="选集列表"
+            title="展开全部选集"
+            onClick={() => { setPopover("none"); setDrawerOpen(true); }}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
+            </svg>
+            <span>{context.index + 1}/{context.episodes.length}</span>
+          </button>
+
+          <button
+            type="button"
+            className="nf-rec-rail-btn"
+            aria-label="查看详情"
+            title="前往剧集详情页"
+            onClick={() => void handleDismiss({ detailSeriesId: context.seriesId })}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeWidth="1.9" />
+              <path d="M12 10.5v5.5M12 7.5h.01" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+            </svg>
+            <span>详情</span>
+          </button>
+
+          {isHongGuoSeries && (
+            <button
+              type="button"
+              className={"nf-rec-rail-btn" + (danmakuEnabled ? " is-active" : "")}
+              aria-label={danmakuEnabled ? "关闭弹幕" : "开启弹幕"}
+              title={danmakuEnabled ? "关闭弹幕" : "开启弹幕"}
+              onClick={() => toggleDanmaku(!danmakuEnabled)}
+            >
+              <strong className="nf-rec-danmaku-glyph">弹</strong>
+              <span>{danmakuEnabled ? "弹幕开" : "弹幕关"}</span>
+            </button>
+          )}
+        </aside>
+      )}
+
+      {/* Slim ambient bottom progress hairline when idle in Recommend mode */}
+      {isRecommend && !chromeVisible && duration > 0 && (
+        <div className="nf-rec-hairline" aria-hidden="true">
+          <div className="nf-rec-hairline-fill" style={{ width: `${progressRatio}%` }} />
         </div>
-      </header>
+      )}
 
       {/* Bottom Gradient Controls */}
       <footer
@@ -1060,7 +1631,7 @@ function OverlayApp() {
             </button>
 
             {/* Series prev/next */}
-            {context?.kind === "series" && (
+            {isSeriesLike && (
               <>
                 <button
                   type="button"
@@ -1400,7 +1971,7 @@ function OverlayApp() {
       </footer>
 
       {/* Right Slide-Over Episode Drawer */}
-      {context?.kind === "series" && (
+      {isSeriesLike && context && (
         <aside
           className={"nf-drawer" + (drawerOpen ? " is-open" : "")}
           aria-label="选集列表"
@@ -1453,12 +2024,17 @@ function OverlayApp() {
           </div>
           <dl>
             <div><dt>空格 / K</dt><dd>播放 / 暂停</dd></div>
+            {isRecommend && (
+              <div><dt>↑ / ↓ / 滚轮</dt><dd>上一部 / 下一部推荐</dd></div>
+            )}
             <div><dt>← / →</dt><dd>后退 / 前进 5 秒</dd></div>
             <div><dt>J / L</dt><dd>后退 / 前进 10 秒</dd></div>
-            <div><dt>↑ / ↓</dt><dd>音量调节</dd></div>
+            {!isRecommend && (
+              <div><dt>↑ / ↓</dt><dd>音量调节</dd></div>
+            )}
             <div><dt>M</dt><dd>静音切换</dd></div>
             <div><dt>F / 双击</dt><dd>全屏切换</dd></div>
-            <div><dt>Esc</dt><dd>退出全屏 / 返回片库</dd></div>
+            <div><dt>Esc</dt><dd>{isRecommend ? "退出全屏 / 退出刷剧" : "退出全屏 / 返回片库"}</dd></div>
           </dl>
         </aside>
       )}

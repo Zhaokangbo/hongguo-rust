@@ -29,6 +29,8 @@ pub const EVENT_DISMISSED: &str = "player://dismissed";
 /// Upper bound for the serialized UI context (supports long-running series with
 /// thousands of episodes in the overlay episode drawer).
 const MAX_CONTEXT_BYTES: usize = 2 * 1024 * 1024;
+/// Upper bound for optional navigation action attached to a dismiss event.
+const MAX_DISMISS_ACTION_BYTES: usize = 4 * 1024;
 
 #[derive(Default)]
 pub struct PlayerUi {
@@ -139,9 +141,27 @@ pub fn update(app: &AppHandle, ui: &PlayerUi, context: Value) -> Result<(), Stri
         .map_err(|e| e.to_string())
 }
 
+fn sanitize_dismiss_action(action: Option<Value>) -> Value {
+    let Some(value) = action else {
+        return Value::Null;
+    };
+    if !value.is_object() {
+        return Value::Null;
+    }
+    match serde_json::to_vec(&value) {
+        Ok(bytes) if bytes.len() <= MAX_DISMISS_ACTION_BYTES => value,
+        _ => Value::Null,
+    }
+}
+
 /// Hide the player chrome and video surface and hand control back to the
 /// main window. Playback itself is stopped by the caller.
-pub fn dismiss(app: &AppHandle, host: isize, ui: &PlayerUi) -> Result<(), String> {
+pub fn dismiss(
+    app: &AppHandle,
+    host: isize,
+    ui: &PlayerUi,
+    action: Option<Value>,
+) -> Result<(), String> {
     ui.clear();
     let main = app.get_webview_window(MAIN).ok_or("Missing main window")?;
     if main.is_fullscreen().unwrap_or(false) {
@@ -153,7 +173,7 @@ pub fn dismiss(app: &AppHandle, host: isize, ui: &PlayerUi) -> Result<(), String
     }
     super::window::set_video_visible(host, false);
     let _ = main.set_focus();
-    main.emit_to(MAIN, EVENT_DISMISSED, ())
+    main.emit_to(MAIN, EVENT_DISMISSED, sanitize_dismiss_action(action))
         .map_err(|e| e.to_string())
 }
 
@@ -176,5 +196,19 @@ mod tests {
         ui.clear();
         assert!(ui.context().is_none());
         assert!(!ui.is_active());
+    }
+
+    #[test]
+    fn dismiss_action_must_be_bounded_object_or_null() {
+        assert_eq!(sanitize_dismiss_action(None), Value::Null);
+        assert_eq!(sanitize_dismiss_action(Some(json!("home"))), Value::Null);
+        assert_eq!(sanitize_dismiss_action(Some(json!([1, 2]))), Value::Null);
+        let ok = json!({ "nav": "rankings" });
+        assert_eq!(sanitize_dismiss_action(Some(ok.clone())), ok);
+        let huge = "a".repeat(MAX_DISMISS_ACTION_BYTES + 1);
+        assert_eq!(
+            sanitize_dismiss_action(Some(json!({ "nav": huge }))),
+            Value::Null
+        );
     }
 }

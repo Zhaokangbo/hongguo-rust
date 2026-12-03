@@ -14,7 +14,10 @@ import { CoverImage } from "./CoverImage";
 import { SourceManagerModal } from "./SourceManagerModal";
 import { FavoritesView } from "./FavoritesView";
 import { RankingsView } from "./RankingsView";
+import { RecommendView } from "./RecommendView";
 import { visibleCatalogProviders, visibleCatalogSeries } from "./discovery";
+import type { OverlayDismissAction } from "../player/overlayContext";
+import type { RecommendFeedItem } from "../player/recommendFeed";
 import {
   filterEpisodes, summarizeEpisodes, type EpisodeOrder, type EpisodeStatusFilter,
 } from "./detailEpisodes";
@@ -33,17 +36,36 @@ interface Props {
   onPlay: (seriesId: string, episodeId: string, detail: SeriesDetail) => Promise<boolean>;
   onPlayLocal: (id: number, orderedIds: number[], origin: string, titles?: Record<string, string>) => Promise<boolean>;
   onOpenLocalFile: () => Promise<void>;
+  onPlayRecommend: (
+    feed: RecommendFeedItem[],
+    startIndex: number,
+    nextOffset: number | null,
+  ) => Promise<boolean>;
+  startupReady: boolean;
+  dismissIntent: { id: number; action: OverlayDismissAction } | null;
+  onConsumeDismissIntent: () => void;
   playerError: string;
   onClearPlayerError: () => void;
   refreshSignal: number;
 }
 
-type NavMode = "home" | "browse" | "rankings" | "local" | "favorites" | "history";
+type NavMode = "recommend" | "home" | "browse" | "rankings" | "local" | "favorites" | "history";
 
 export function CatalogView({
-  onPlay, onPlayLocal, onOpenLocalFile, playerError, onClearPlayerError, refreshSignal,
+  onPlay,
+  onPlayLocal,
+  onOpenLocalFile,
+  onPlayRecommend,
+  startupReady,
+  dismissIntent,
+  onConsumeDismissIntent,
+  playerError,
+  onClearPlayerError,
+  refreshSignal,
 }: Props) {
-  const [mode, setMode] = useState<NavMode>("home");
+  const [mode, setMode] = useState<NavMode>("recommend");
+  const [autoLaunchRecommend, setAutoLaunchRecommend] = useState(true);
+  const [recommendLaunchSignal, setRecommendLaunchSignal] = useState(0);
   const [scrolled, setScrolled] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -502,6 +524,28 @@ export function CatalogView({
     }
   }
 
+  // Handle navigation intents sent when dismissing the immersive Recommend overlay.
+  useEffect(() => {
+    if (!dismissIntent) return;
+    const { action } = dismissIntent;
+    onConsumeDismissIntent();
+    if (action.detailSeriesId) {
+      setAutoLaunchRecommend(false);
+      void showDetail(action.detailSeriesId);
+      return;
+    }
+    if (action.nav) {
+      setAutoLaunchRecommend(false);
+      if (action.nav === "browse") {
+        setSourceId("all");
+        setGenreFilter("all");
+        setSearch("");
+        setInput("");
+      }
+      navigateTo(action.nav);
+    }
+  }, [dismissIntent, onConsumeDismissIntent]);
+
   // Detail derived state
   const sortedEpisodes = detail ? [...detail.episodes].sort((a, b) => a.number - b.number) : [];
   const lastProgress = detail ? latestEpisodeProgress(detail.episodes, episodeProgress) : null;
@@ -544,6 +588,17 @@ export function CatalogView({
             HONGGUO
           </button>
           <nav className="nf-nav-links" aria-label="主导航">
+            <button
+              type="button"
+              className={!detail && mode === "recommend" ? "is-active" : ""}
+              onClick={() => {
+                setAutoLaunchRecommend(true);
+                setRecommendLaunchSignal(v => v + 1);
+                navigateTo("recommend");
+              }}
+            >
+              推荐
+            </button>
             <button type="button" className={!detail && mode === "home" ? "is-active" : ""}
               onClick={() => navigateTo("home")}>首页</button>
             <button type="button" className={!detail && mode === "browse" ? "is-active" : ""}
@@ -950,6 +1005,22 @@ export function CatalogView({
               )}
             </section>
           </article>
+        ) : mode === "recommend" ? (
+          <RecommendView
+            startupReady={startupReady}
+            autoLaunch={autoLaunchRecommend}
+            launchSignal={recommendLaunchSignal}
+            busy={working}
+            favoriteIds={favoriteIds}
+            onAutoLaunchConsumed={() => setAutoLaunchRecommend(false)}
+            onToggleFavorite={toggleFavoriteSeries}
+            onSelectSeries={id => void showDetail(id)}
+            onStartRecommend={onPlayRecommend}
+            onGoHome={() => {
+              setAutoLaunchRecommend(false);
+              navigateTo("home");
+            }}
+          />
         ) : mode === "home" ? (
           <DiscoveryHome
             sources={sources}

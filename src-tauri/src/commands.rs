@@ -317,6 +317,17 @@ pub fn catalog_cancel_request(catalog: State<'_, Arc<CatalogService>>, request_i
     catalog.cancel_request(request_id)
 }
 
+/// Best-effort background warm-up for the upcoming Recommend drama (detail + 1080P stream header).
+#[tauri::command]
+pub async fn catalog_preload_series(
+    catalog: State<'_, Arc<CatalogService>>,
+    series_id: String,
+) -> Result<(), String> {
+    let catalog = Arc::clone(catalog.inner());
+    let _ = tauri::async_runtime::spawn_blocking(move || catalog.preload_series(&series_id)).await;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn catalog_play_episode(
     window: WebviewWindow,
@@ -802,9 +813,10 @@ pub fn player_dismiss(
     host: State<'_, crate::VideoHost>,
     ui: State<'_, PlayerUi>,
     player: State<'_, PlayerService>,
+    action: Option<serde_json::Value>,
 ) -> Result<(), String> {
     let _ = player.stop();
-    overlay::dismiss(&app, host.0, &ui)
+    overlay::dismiss(&app, host.0, &ui, action)
 }
 
 #[tauri::command]

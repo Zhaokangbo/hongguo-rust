@@ -232,6 +232,11 @@ pub trait ContentProvider: Send + Sync {
     ) -> Result<RankPage, String> {
         Err("provider_unsupported: 当前内容源不支持榜单".into())
     }
+
+    /// Best-effort background warm-up (series detail + first-episode rendition + MP4 header).
+    fn preload_series(&self, _series_id: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[derive(Default)]

@@ -242,6 +242,7 @@ fn main() {
             commands::account_logout,
             commands::catalog_detail,
             commands::catalog_rankings,
+            commands::catalog_preload_series,
             commands::catalog_play_episode,
             commands::catalog_episode_qualities,
             commands::catalog_episode_danmaku,

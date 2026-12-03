@@ -436,6 +436,15 @@ impl CatalogService {
         }
     }
 
+    pub fn preload_series(&self, series_id: &str) -> Result<(), String> {
+        let (source, local_id) = split_series_id(series_id)?;
+        let provider = self.provider(source)?;
+        if !provider.supports_play() {
+            return Ok(());
+        }
+        provider.preload_series(local_id)
+    }
+
     pub fn episode_qualities(
         &self,
         series_id: &str,

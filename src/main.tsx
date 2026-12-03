@@ -1,19 +1,25 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { CatalogView } from "./catalog/CatalogView";
+import { catalogErrorMessage, getCatalogSeries } from "./catalog/api";
 import type { SeriesDetail } from "./catalog/types";
 import { createEpisodeQueue } from "./player/episodeQueue";
 import {
-  PLAYER_DISMISSED_EVENT, presentPlayerOverlay, type PlayerOverlayContext,
+  parseOverlayDismissAction, PLAYER_DISMISSED_EVENT, presentPlayerOverlay,
+  type OverlayDismissAction, type PlayerOverlayContext,
 } from "./player/overlayContext";
+import type { RecommendFeedItem } from "./player/recommendFeed";
 import "./style.css";
 
 function App() {
   const [playerError, setPlayerError] = useState("");
   const [playerActive, setPlayerActive] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
+  const [startupReady, setStartupReady] = useState(false);
+  const [dismissIntent, setDismissIntent] = useState<{ id: number; action: OverlayDismissAction } | null>(null);
   const transitionRef = useRef(false);
   const startupCheckedRef = useRef(false);
+  const dismissSeqRef = useRef(0);
 
   // Refresh watch progress whenever the user returns from the overlay player.
   useEffect(() => {
@@ -21,10 +27,13 @@ function App() {
     let unlisten: (() => void) | null = null;
     const listen = window.__TAURI__?.event?.listen;
     if (listen) {
-      void listen(PLAYER_DISMISSED_EVENT, () => {
-        if (alive) {
-          setPlayerActive(false);
-          setRefreshSignal(v => v + 1);
+      void listen<unknown>(PLAYER_DISMISSED_EVENT, event => {
+        if (!alive) return;
+        setPlayerActive(false);
+        setRefreshSignal(v => v + 1);
+        const action = parseOverlayDismissAction(event.payload);
+        if (action) {
+          setDismissIntent({ id: ++dismissSeqRef.current, action });
         }
       }).then(fn => {
         if (alive) unlisten = fn;
@@ -37,7 +46,7 @@ function App() {
     };
   }, []);
 
-  async function launchOverlay(context: PlayerOverlayContext) {
+  const launchOverlay = useCallback(async (context: PlayerOverlayContext) => {
     setPlayerActive(true);
     try {
       await presentPlayerOverlay(context);
@@ -45,28 +54,113 @@ function App() {
       setPlayerActive(false);
       throw reason;
     }
-  }
+  }, []);
 
   // Auto-play a local video file passed via Windows Explorer "Open with" / CLI argument.
+  // Only signal startupReady for Recommend auto-play when no CLI video file was opened.
   useEffect(() => {
     if (startupCheckedRef.current) return;
     startupCheckedRef.current = true;
     const core = window.__TAURI__?.core;
-    if (!core) return;
+    if (!core) {
+      setStartupReady(true);
+      return;
+    }
     void core
       .invoke<{ sessionId: number; title: string } | null>("open_startup_media")
-      .then(result => {
-        if (!result || !Number.isSafeInteger(result.sessionId) || result.sessionId <= 0) return;
-        return launchOverlay({
-          kind: "single",
-          title: result.title,
-          sessionId: result.sessionId,
-        });
+      .then(async result => {
+        if (result && Number.isSafeInteger(result.sessionId) && result.sessionId > 0) {
+          await launchOverlay({
+            kind: "single",
+            title: result.title,
+            sessionId: result.sessionId,
+          });
+          return;
+        }
+        setStartupReady(true);
       })
       .catch(reason => {
         setPlayerError(String(reason));
+        setStartupReady(true);
       });
-  }, []);
+  }, [launchOverlay]);
+
+  const playRecommendFeed = useCallback(async (
+    feed: RecommendFeedItem[],
+    startIndex: number,
+    nextOffset: number | null,
+  ): Promise<boolean> => {
+    if (transitionRef.current || feed.length === 0) return false;
+    const core = window.__TAURI__?.core;
+    if (!core) {
+      setPlayerError("桌面桥接不可用");
+      return false;
+    }
+    transitionRef.current = true;
+    setPlayerError("");
+    try {
+      const clampedStart = Math.max(0, Math.min(feed.length - 1, startIndex));
+      const maxAttempts = Math.min(3, feed.length - clampedStart);
+      let lastError: unknown = null;
+
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        const idx = clampedStart + attempt;
+        const candidate = feed[idx];
+        if (!candidate) break;
+        try {
+          const detail = await getCatalogSeries(candidate.id);
+          const epIdx = detail.episodes.findIndex(ep => ep.playable !== false);
+          if (epIdx < 0) {
+            lastError = new Error("当前推荐剧集暂无可播放内容");
+            continue;
+          }
+          const firstEp = detail.episodes[epIdx];
+          const sessionId = await core.invoke<number>("catalog_play_episode", {
+            seriesId: detail.series.id,
+            episodeId: firstEp.id,
+          });
+          if (!Number.isSafeInteger(sessionId) || sessionId <= 0) {
+            lastError = new Error("播放器启动失败");
+            continue;
+          }
+          const enrichedFeed = feed.map((item, i) => (
+            i === idx
+              ? {
+                  ...item,
+                  title: detail.series.title || item.title,
+                  description: detail.series.description || item.description,
+                  genre: detail.series.genre || item.genre,
+                  badge: detail.series.badge || item.badge,
+                  coverUrl: detail.series.coverUrl ?? item.coverUrl ?? null,
+                  episodeCount: detail.episodes.length || item.episodeCount,
+                }
+              : item
+          ));
+          await launchOverlay({
+            kind: "recommend",
+            seriesId: detail.series.id,
+            seriesTitle: detail.series.title || candidate.title,
+            episodes: detail.episodes,
+            index: epIdx,
+            sessionId,
+            feed: enrichedFeed,
+            feedIndex: idx,
+            nextOffset,
+          });
+          return true;
+        } catch (reason) {
+          lastError = reason;
+        }
+      }
+
+      if (lastError) {
+        setPlayerError(catalogErrorMessage(lastError));
+      }
+      return false;
+    } finally {
+      transitionRef.current = false;
+    }
+  }, [launchOverlay]);
 
   async function playFromCatalog(
     seriesId: string, episodeId: string, detail: SeriesDetail,
@@ -175,6 +269,10 @@ function App() {
         onPlay={playFromCatalog}
         onPlayLocal={playFromLocal}
         onOpenLocalFile={openLocalFile}
+        onPlayRecommend={playRecommendFeed}
+        startupReady={startupReady}
+        dismissIntent={dismissIntent}
+        onConsumeDismissIntent={() => setDismissIntent(null)}
         playerError={playerError}
         onClearPlayerError={() => setPlayerError("")}
         refreshSignal={refreshSignal}

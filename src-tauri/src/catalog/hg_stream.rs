@@ -20,9 +20,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const REFERER_HEADER: &str = "https://novel.snssdk.com/";
-const INITIAL_PROBE_BYTES: u64 = 256 * 1024;
+const INITIAL_PROBE_BYTES: u64 = 512 * 1024;
 const STREAM_CHUNK_BYTES: u64 = 256 * 1024;
 const MAX_ACTIVE_STREAMS: usize = 8;
+const MAX_PREPARED_CACHE: usize = 6;
 const MAX_CONCURRENT_CONNS: usize = 6;
 const STREAM_TTL: Duration = Duration::from_secs(600);
 const MAX_REQUEST_HEADER: usize = 8192;
@@ -578,14 +579,22 @@ fn handle_client(mut conn: TcpStream, proxy: Arc<ProxyInner>) {
     let _ = conn.flush();
 }
 
+struct PreparedCacheEntry {
+    video_id: String,
+    quality: u32,
+    session: Arc<RemoteVideoSession>,
+}
+
 pub struct HgStreamProxy {
     inner: OnceLock<Result<Arc<ProxyInner>, String>>,
+    prepared_cache: Mutex<VecDeque<PreparedCacheEntry>>,
 }
 
 impl Default for HgStreamProxy {
     fn default() -> Self {
         Self {
             inner: OnceLock::new(),
+            prepared_cache: Mutex::new(VecDeque::new()),
         }
     }
 }
@@ -643,7 +652,65 @@ impl HgStreamProxy {
         res.clone()
     }
 
+    fn lookup_prepared(&self, video_id: &str, quality: u32) -> Option<Arc<RemoteVideoSession>> {
+        let mut cache = self.prepared_cache.lock().ok()?;
+        let now = Instant::now();
+        cache.retain(|entry| now.duration_since(entry.session.created_at) < STREAM_TTL);
+        cache
+            .iter()
+            .find(|entry| entry.video_id == video_id && entry.quality == quality)
+            .map(|entry| Arc::clone(&entry.session))
+    }
+
+    fn store_prepared(&self, video_id: &str, quality: u32, session: Arc<RemoteVideoSession>) {
+        if let Ok(mut cache) = self.prepared_cache.lock() {
+            let now = Instant::now();
+            cache.retain(|entry| {
+                now.duration_since(entry.session.created_at) < STREAM_TTL
+                    && !(entry.video_id == video_id && entry.quality == quality)
+            });
+            while cache.len() >= MAX_PREPARED_CACHE {
+                cache.pop_front();
+            }
+            cache.push_back(PreparedCacheEntry {
+                video_id: video_id.to_owned(),
+                quality,
+                session,
+            });
+        }
+    }
+
+    /// Pre-fetch and parse the MP4 `moov` header, CENC sample table, and initial 512 KiB
+    /// video prefix into RAM so swiping to this drama starts almost instantaneously.
+    pub fn preload_rendition(&self, video_id: &str, rendition: &Rendition) -> Result<(), String> {
+        if self.lookup_prepared(video_id, rendition.quality).is_some() {
+            return Ok(());
+        }
+        let session = RemoteVideoSession::prepare(rendition)?;
+        self.store_prepared(video_id, rendition.quality, session);
+        Ok(())
+    }
+
+    /// Prepare (or reuse preloaded) CDN rendition and return `(loopback_url, x_hgr_stream_token)`.
+    pub fn open_rendition_cached(
+        &self,
+        video_id: &str,
+        rendition: &Rendition,
+    ) -> Result<(String, String), String> {
+        let proxy = self.ensure_started()?;
+        let session = match self.lookup_prepared(video_id, rendition.quality) {
+            Some(cached) => cached,
+            None => {
+                let fresh = RemoteVideoSession::prepare(rendition)?;
+                self.store_prepared(video_id, rendition.quality, Arc::clone(&fresh));
+                fresh
+            }
+        };
+        Ok(proxy.register(session))
+    }
+
     /// Prepare a CDN rendition and return `(loopback_url, x_hgr_stream_token)`.
+    #[allow(dead_code)]
     pub fn open_rendition(&self, rendition: &Rendition) -> Result<(String, String), String> {
         let proxy = self.ensure_started()?;
         let session = RemoteVideoSession::prepare(rendition)?;
