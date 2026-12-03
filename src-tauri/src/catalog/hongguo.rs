@@ -35,10 +35,11 @@ use std::time::{Duration, Instant};
 const SITE: &str = "https://hongguoduanju.com";
 const SITE_HOST: &str = "hongguoduanju.com";
 const PRIMARY_MODEL_HOST: &str = "reading.snssdk.com";
-const ALT_MODEL_HOSTS: [&str; 3] = [
+const ALT_MODEL_HOSTS: [&str; 4] = [
     "api5-normal-sinfonlineb.fqnovel.com",
-    "api5-normal-sinfonlinea.fqnovel.com",
     "api5-normal-hl.fqnovel.com",
+    "api5-normal-lf.fqnovel.com",
+    "api5-normal-sinfonlinea.fqnovel.com",
 ];
 const PRELOAD_UA: &str = "okhttp/4.12.0";
 const APP_SEARCH_URL: &str =
@@ -1559,7 +1560,8 @@ impl HongGuoRealProvider {
         Ok(Some(detail))
     }
 
-    /// Primary Android v5 POST (`preload/v1` for 7.4.5.32 Issue #102, or `player/v1` legacy) with gzip body.
+    /// Primary Android v5 POST (Issue #179 / 0.16.30: single-episode `/novel/player/video_model/v1/`
+    /// with flat payload for current 7.4.7.32 protocol, or legacy batch `player/v1`) with gzip body.
     fn fetch_v5_post_model(
         &self,
         video_id: &str,
@@ -1567,26 +1569,38 @@ impl HongGuoRealProvider {
         host: &str,
         current_app: bool,
     ) -> ModelOutcome {
-        let device_level = if current_app { 2 } else { 1 };
-        let dr_scene = if current_app { "preload" } else { "player" };
-        let payload = serde_json::json!({
-            "biz_param": {
-                "detail_page_version": 0,
-                "device_level": device_level,
-                "disable_digg_stat": false,
-                "disable_video_relate_book": false,
+        let payload = if current_app {
+            serde_json::json!({
+                "video_id": video_id,
+                "video_id_type": 0,
+                "device_level": 4,
                 "need_all_video_definition": true,
                 "need_mp4_align": false,
                 "use_os_player": false,
-                "use_server_dns": false,
-                "video_platform": 1024
-            },
-            "mixed_video_id_map": { "1004": [video_id] },
-            "dr_scene": dr_scene
-        });
+                "video_platform": 1024,
+                "source": 4,
+                "from_video_id": ""
+            })
+        } else {
+            serde_json::json!({
+                "biz_param": {
+                    "detail_page_version": 0,
+                    "device_level": 1,
+                    "disable_digg_stat": false,
+                    "disable_video_relate_book": false,
+                    "need_all_video_definition": true,
+                    "need_mp4_align": false,
+                    "use_os_player": false,
+                    "use_server_dns": false,
+                    "video_platform": 1024
+                },
+                "mixed_video_id_map": { "1004": [video_id] },
+                "dr_scene": "player"
+            })
+        };
         let gz_bytes = gzip_compress(payload.to_string().as_bytes());
         let endpoint = if current_app {
-            format!("https://{host}/novel/player/multi_video_model/preload/v1")
+            format!("https://{host}/novel/player/video_model/v1/")
         } else {
             format!("https://{host}/novel/player/multi_video_model/player/v1")
         };
@@ -1649,9 +1663,14 @@ impl HongGuoRealProvider {
             return ModelOutcome::Failure("hg_play: 播放模型缺少 data 字段".into());
         };
         let entries = data.get("1004").filter(|v| v.is_object()).unwrap_or(data);
-        let Some(model) =
+        let direct_model = if current_app {
+            parse_json_object(data.get("video_model"))
+        } else {
+            None
+        };
+        let Some(model) = direct_model.or_else(|| {
             parse_json_object(entries.get(video_id).and_then(|e| e.get("video_model")))
-        else {
+        }) else {
             return ModelOutcome::NoCompatibleRenditions;
         };
         extract_renditions_from_model(&model, &|url| self.fetch_fallback_text(url))
@@ -1752,7 +1771,7 @@ impl HongGuoRealProvider {
         let mut all_empty = true;
         let mut last_err = "hg_play: 播放接口暂时返回空响应，请稍后重试".to_string();
 
-        // 1. Primary v5 POST (Issue #102 / 0.16.14: reading.snssdk.com preload/v1, 7.4.5.32 profile)
+        // 1. Primary v5 POST (Issue #179 / 0.16.30: reading.snssdk.com single-episode video_model/v1/, 7.4.7.32)
         match self.fetch_v5_post_model(video_id, identity, PRIMARY_MODEL_HOST, true) {
             ModelOutcome::Renditions(rows) => return Ok(rows),
             ModelOutcome::EmptyResponse => {}
@@ -1766,22 +1785,24 @@ impl HongGuoRealProvider {
             }
         }
 
-        // 2. Issue #83 recovery: v5 GET video_tab on sinfonlineb
-        match self.fetch_v5_video_tab_model(video_id, identity, ALT_MODEL_HOSTS[0]) {
-            ModelOutcome::Renditions(rows) => return Ok(rows),
-            ModelOutcome::EmptyResponse => {}
-            ModelOutcome::NoCompatibleRenditions => {
-                all_empty = false;
-                last_err = "hg_play: 备用接口仅返回不兼容编码".into();
-            }
-            ModelOutcome::Failure(err) => {
-                all_empty = false;
-                last_err = err;
+        // 2. Issue #83 & #179 recovery: v5 GET video_tab across B -> HL -> LF routes
+        for &host in &ALT_MODEL_HOSTS[..3] {
+            match self.fetch_v5_video_tab_model(video_id, identity, host) {
+                ModelOutcome::Renditions(rows) => return Ok(rows),
+                ModelOutcome::EmptyResponse => {}
+                ModelOutcome::NoCompatibleRenditions => {
+                    all_empty = false;
+                    last_err = "hg_play: 备用接口仅返回不兼容编码".into();
+                }
+                ModelOutcome::Failure(err) => {
+                    all_empty = false;
+                    last_err = err;
+                }
             }
         }
 
-        // 3. Alternate host v5 POST (sinfonlineb, then sinfonlinea)
-        for &host in &ALT_MODEL_HOSTS[..2] {
+        // 3. Final alternate host v5 POST fallback (LF -> sinfonlineb -> sinfonlinea)
+        for &host in &[ALT_MODEL_HOSTS[2], ALT_MODEL_HOSTS[0], ALT_MODEL_HOSTS[3]] {
             match self.fetch_v5_post_model(video_id, identity, host, true) {
                 ModelOutcome::Renditions(rows) => return Ok(rows),
                 ModelOutcome::EmptyResponse => {}

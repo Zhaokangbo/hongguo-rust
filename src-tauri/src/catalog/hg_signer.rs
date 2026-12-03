@@ -24,8 +24,8 @@ pub const KDF_SALT_HEX: &str = "4dd4c2e6b83162090e52b3c7a6733ba41cb2462b829ab58a
 
 const V5_MAGIC_HEX: &str = "2d4b4fca49750d433fb5ae2c226dcc56";
 const V5_LICENSE: &str = "646637794";
-// Issue #102 (0.16.14): wire field 21 = 312 (formerly 377, which began returning empty HTTP 200).
-const V5_FIELD21: i64 = 312;
+// Issue #179 (0.16.30): 7.4.7.32 actual network requests use 369 (formerly 312, which began returning empty HTTP 200).
+const V5_FIELD21: i64 = 369;
 const V5_SIGN_KEY_HEX: &str = "b23c2a470a20d105dc3f8c4438f8272ed46d6c89ffdcdedd5108698d26e9489d";
 const V5_SBOX_HEX: &str = concat!(
     "53290fe9e51f316f90f74a7e034d367784ab49237cd0135cdc632c322fd3be0e2624a417ecd9151a7ff64f60730a87f9445ec6ada2f865d22b696c4188f24c0d",
@@ -764,8 +764,9 @@ impl Signer {
         let query_sm3 = sm3(query_str.as_bytes());
         let body_md5 = body.map(md5).unwrap_or([0u8; 16]);
         let f13 = self.hash_f13(&query_sm3, &body_md5, ts)?;
-        // 0.16.15 (#122): complete v04.10.03 Medusa v5 device envelope & flags.
-        let flags: [u8; 8] = [0x44, 0x80, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+        // Issue #179 (0.16.30): current app requests use all-zero flags in both protobuf field 10
+        // and the outer envelope payload; the old 0x4480... flags caused HTTP 200 / 0B for fresh devices.
+        let flags: [u8; 8] = [0u8; 8];
         let brand = if device_brand.is_empty() {
             "HONOR"
         } else {
@@ -1219,15 +1220,15 @@ pub struct DeviceIdentity {
 }
 
 impl DeviceIdentity {
-    /// Current 7.4.5.32 Android App profile (Issue #102 / 0.16.14).
+    /// Current 7.4.7.32 Android App profile (Issue #179 / 0.16.30).
     pub fn v5_current_app_params(&self) -> Vec<(String, String)> {
         vec![
             ("aid".into(), "8662".into()),
             ("app_name".into(), "novelread".into()),
-            ("version_code".into(), "74532".into()),
-            ("version_name".into(), "7.4.5.32".into()),
-            ("update_version_code".into(), "74532".into()),
-            ("manifest_version_code".into(), "74532".into()),
+            ("version_code".into(), "74732".into()),
+            ("version_name".into(), "7.4.7.32".into()),
+            ("update_version_code".into(), "74732".into()),
+            ("manifest_version_code".into(), "74732".into()),
             ("os".into(), "android".into()),
             ("ssmix".into(), "a".into()),
             ("channel".into(), "update_64".into()),
@@ -1687,7 +1688,7 @@ mod tests {
         assert_eq!(&prefix[..4], &5u32.to_le_bytes());
         assert_eq!(hex_encode(&prefix[4..20]), V5_MAGIC_HEX);
 
-        // Byte-for-byte verification against N3urda/hongguoTV 0.16.15 (#122) golden envelope vector.
+        // Byte-for-byte verification against N3urda/hongguoTV 0.16.30 (#183) golden envelope vector.
         let envelope_signer = Signer::with_fixed(true, "synthetic", 1_800_000_000_000);
         let envelope_params = vec![
             ("device_id".into(), "123".into()),
@@ -1731,7 +1732,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             envelope_medusa,
-            "BdJJay2ZBqFJp0QoP2fnRyK/hT0AAAABAIogCBCAgc4GGADttDq1C6PIE9PwcDTWVJfFSTMWQiwMsfYBKGbVJ9pZTOhWGMCypQcv+wBR5j7hJUL+mHLQTMCCXYPx3HkSQtfd2dierHJ2YuAgen51bgbETv/zcbxd11lZC/vyfbwuV4RRvM195YN/UuCMl2i+iSPK04zG6fx0JIPN5WSYlK6hh+tS8l8YrMtIiabOIzOVgotm/JqqYnAGQSTAc+MZUE7idIENn47ND7Ids3FGspufTBJqvOlYZfb2+Dj734kpFwOdwVdEhsJvTFiXAA4DqerQ8wnaU3xHv2OjHl27maVXudst3jvgYIIW1RKTFArBdI1fpMvWzLfUE56hY4HRxfoa8hNcy8HOcxYN198HIQ6XtmSdzcNIoiKZMhA/V/xvOm4RR9KP14bSuEeTQUebQWCIBKuIkqJ+ivJWzrvYOThQJnRQinJTUobfxrlmJH1mnC5VOsjP78I5fyC9fv81+yyWp4tNry1TclC7Nyzi8tcWh6kzuZdM52GSUi5vMqfgaWdtot7gGK4vP13qA6xfVEgqKRUo5cqgvtHQvpsZ2nygBZBg1b1dRJrk7dTXEdZk7H+PUlWbFPy2RA/zd9BnIFE5Fmryzl6uiXOQKO6KBUoAqLcA0hoNZexgxrlt3DDQPL5eFSyKOyYOIYzWBACfcVCOO57y5w/TB+8DHYX1rcbByOBvVRihizrrLId2Ov8kfHYXThb/OUIOeYOb9QK0MY4+loU0QoYCj0WRLzIgKovV/q70JT5GGI/IbNJGlgg+ce2rw8EGGwryaylKdjVXU2cD0lL3qjTfp4QNXMf0knPJ/P//f/////+7AIA="
+            "BdJJay2ZBqFJp0QoP2fnRyK/hT0AAAABG8oAAACEAcwHGF+SanElRniZbR4YdDyovtRIIYV7S/XaQGodPNLMH6HyV5nQ/3Hcd/0MKZULOQYSitNcQsrva0hl6INUeVl6oXADlthZwsAEqQ2N5Be023vSUHD9PkwV5cDBycVZCuw+r1JWJqrMQ3nGpR9G+uWrv43GGfZLv81GrobfYNpQQsGGsEhEYcVdIBAimZgjkhdaqpKWQjvJJCGGltqAm2QNcAsrMSLVuvndos1UtDSjXk+jU66Uw8ROuQacM9wZ3LUnMTAe0VdEhsIvbFCHAA4Bqerw+xnaU3xH/0OjHl07m6RXmdst2jvgYcIW3RKTlAjBdI1fpMvWzLfUE56hY4HRxfoa8hNcy8HOcxYN198HIQ6XtmSdzcNIoiKZMhA/V/xvOm4RR9KP14bSuEeTQUebQWCIBKuIkqJ+ivJWzrvYOThQJnRQinJTUobfxrlmJH1mnC5VOsjP78I5fyC9fv81+yyWp4tNry1TclC7Nyzi8tcWh6kzuZdM52GSUi5vMqfgaWdtot7gGK4vP13qA6xfVEgqKRUo5cqgvtHQvpsZ2nygBZBg1b1dRJrk7dTXEdZk7H+PUlWbFPy2RA/zd9BnIFE5Fmryzl6uiXOQKO6KBUoAqLcA0hoNZexgxrlt3DDQPL5eFSyKOyYOIYzWBACfcVCOO57y5w/TB+8DHYX1rcbByOBvVRihizrrLId2Ov8kfHYXThb/OUIOeYOb9QK0MY4+loU0QoYCj0WRLzIgKovV/q70JT5GGI/IbNJGlgg+ce2rw8EGGwryaylKdjVXU2cD0lL3qjTfp4QNXMf0knPJpv//f////3//AIA="
         );
         assert_eq!(
             envelope_signer.helios_with_rand(1_800_000_000, 0x8000_0000),

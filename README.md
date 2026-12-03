@@ -13,7 +13,7 @@
 [![Tech](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%202%20%2B%20libmpv-orange?style=flat-square)](#技术架构与工程亮点)
 [![License](https://img.shields.io/github/license/Zhaokangbo/hongguo-rust?style=flat-square&label=License)](LICENSE)
 
-[**立即下载全平台安装包**](https://github.com/Zhaokangbo/hongguo-rust/releases/latest) · [**界面预览**](#界面预览) · [**核心功能**](#核心功能v050) · [**技术亮点**](#技术架构与工程亮点) · [**常见问题**](#常见问题-faq) · [**本地构建**](#本地开发与构建)
+[**立即下载全平台安装包**](https://github.com/Zhaokangbo/hongguo-rust/releases/latest) · [**界面预览**](#界面预览) · [**核心功能**](#核心功能v051) · [**技术亮点**](#技术架构与工程亮点) · [**常见问题**](#常见问题-faq) · [**本地构建**](#本地开发与构建)
 
 </div>
 
@@ -66,7 +66,7 @@
 
 ---
 
-## 核心功能（v0.5.0）
+## 核心功能（v0.5.1）
 
 ### 1. 红果短剧片库、官方榜单与高清播放
 - **原生红果官方榜单（10 大榜单 / Top 100）**：内置「榜单」专页，覆盖 **热播榜 / 真人剧榜 / 漫剧榜 / AI剧榜** 与 **新剧榜 / 热搜榜 / 必看榜 / 收藏榜 / 臻果榜 / 预约榜**，实时展示官方热度、评分、收藏/点赞数据、TOP 1–3 金银铜奖牌高亮与 Top 100 分页，支持一键直达播放、选集与收藏。
