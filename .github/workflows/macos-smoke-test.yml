@@ -1,0 +1,177 @@
+name: macOS Package Smoke Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag to test (leave empty for latest release)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  smoke-macos:
+    name: Smoke Test macOS (${{ matrix.arch_label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch_label: arm64
+          - runner: macos-15-intel
+            arch_label: x64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - name: Download macOS DMG from GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_INPUT: ${{ inputs.tag }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/dmg" smoke-output/logs
+          PATTERN="*macos-${{ matrix.arch_label }}.dmg"
+          if [ -n "$TAG_INPUT" ]; then
+            gh release download "$TAG_INPUT" -R "${{ github.repository }}" -p "$PATTERN" -D "$RUNNER_TEMP/dmg"
+          else
+            gh release download -R "${{ github.repository }}" -p "$PATTERN" -D "$RUNNER_TEMP/dmg"
+          fi
+          DMG_FILE="$(find "$RUNNER_TEMP/dmg" -name '*.dmg' -type f | head -n 1)"
+          test -n "$DMG_FILE"
+          ls -lh "$DMG_FILE"
+          echo "DMG_FILE=$DMG_FILE" >> "$GITHUB_ENV"
+
+      - name: Mount DMG and inspect app bundle, dylibs and code signature
+        run: |
+          MOUNT_DIR="$RUNNER_TEMP/mnt"
+          STAGE_DIR="$RUNNER_TEMP/stage"
+          mkdir -p "$MOUNT_DIR" "$STAGE_DIR"
+          hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT_DIR" "$DMG_FILE"
+          APP_SRC="$(find "$MOUNT_DIR" -maxdepth 1 -name '*.app' -type d | head -n 1)"
+          test -n "$APP_SRC"
+          cp -R "$APP_SRC" "$STAGE_DIR/HongGuoRust.app"
+          hdiutil detach "$MOUNT_DIR" -force || true
+
+          APP_PATH="$STAGE_DIR/HongGuoRust.app"
+          APP_BIN="$(find "$APP_PATH/Contents/MacOS" -maxdepth 1 -type f | head -n 1)"
+          test -n "$APP_BIN"
+          echo "APP_PATH=$APP_PATH" >> "$GITHUB_ENV"
+          echo "APP_BIN=$APP_BIN" >> "$GITHUB_ENV"
+
+          echo "=== Code Signature Check ===" | tee smoke-output/dylib-audit.txt
+          codesign --verify --deep --strict --verbose=2 "$APP_PATH" 2>&1 | tee -a smoke-output/dylib-audit.txt
+
+          echo "" | tee -a smoke-output/dylib-audit.txt
+          echo "=== Main Binary otool -L ===" | tee -a smoke-output/dylib-audit.txt
+          otool -L "$APP_BIN" | tee -a smoke-output/dylib-audit.txt
+
+          echo "" | tee -a smoke-output/dylib-audit.txt
+          echo "=== Frameworks dylib external reference scan ===" | tee -a smoke-output/dylib-audit.txt
+          LEAKED=0
+          for BIN in "$APP_BIN" "$APP_PATH/Contents/Frameworks/"*.dylib; do
+            [ -e "$BIN" ] || continue
+            BAD="$(otool -L "$BIN" | tail -n +2 | grep -E '/opt/homebrew|/usr/local|/Users/' || true)"
+            if [ -n "$BAD" ]; then
+              echo "LEAKED in $(basename "$BIN"):" | tee -a smoke-output/dylib-audit.txt
+              echo "$BAD" | tee -a smoke-output/dylib-audit.txt
+              LEAKED=1
+            fi
+          done
+          echo "DYLIB_COUNT=$(ls -1 "$APP_PATH/Contents/Frameworks/"*.dylib 2>/dev/null | wc -l | tr -d ' ')" | tee -a smoke-output/dylib-audit.txt
+          echo "LEAKED_REFS=$LEAKED" | tee -a smoke-output/dylib-audit.txt
+          echo "LEAKED_REFS=$LEAKED" >> "$GITHUB_ENV"
+
+      - name: Launch HongGuoRust.app, verify runtime logs and capture screenshot
+        run: |
+          LOG_DIR="$PWD/smoke-output/logs"
+          mkdir -p "$LOG_DIR"
+          START_EPOCH="$(date +%s)"
+
+          # Remove quarantine attribute just in case, then run inside the app bundle.
+          xattr -dr com.apple.quarantine "$APP_PATH" 2>/dev/null || true
+
+          HONGGUORUST_LOG_DIR="$LOG_DIR" "$APP_BIN" \
+            > smoke-output/stdout.log \
+            2> smoke-output/stderr.log &
+          APP_PID=$!
+          echo "Started HongGuoRust PID=$APP_PID"
+
+          ALIVE=0
+          PLAYBACK_SEEN=0
+          for i in $(seq 1 12); do
+            sleep 2
+            if ! kill -0 "$APP_PID" 2>/dev/null; then
+              echo "Process exited early at ${i}x2s!"
+              break
+            fi
+            ALIVE=1
+            if grep -q "playback-restart" "$LOG_DIR"/player-*.log 2>/dev/null; then
+              PLAYBACK_SEEN=1
+              echo "Detected playback-restart at ${i}x2s!"
+              sleep 3
+              break
+            fi
+          done
+
+          # Capture desktop screenshot (note: macOS runner GUI session may or may not grant window capture).
+          screencapture -x "smoke-output/macos-${{ matrix.arch_label }}-desktop.png" 2>smoke-output/screencapture.err || true
+          ls -lh smoke-output/*.png 2>/dev/null || true
+
+          # Record visible window list & app state.
+          python3 - <<'PY' > smoke-output/windows.txt 2>&1 || true
+          import subprocess
+          out = subprocess.check_output(["ps", "-axo", "pid,ppid,stat,rss,command"], text=True)
+          for line in out.splitlines():
+              if "HongGuo" in line or "hongguorust" in line:
+                  print(line)
+          PY
+
+          # Ask app to exit cleanly so worker join is exercised too.
+          if kill -0 "$APP_PID" 2>/dev/null; then
+            kill -TERM "$APP_PID" 2>/dev/null || true
+            for _ in $(seq 1 10); do
+              kill -0 "$APP_PID" 2>/dev/null || break
+              sleep 0.5
+            done
+            kill -KILL "$APP_PID" 2>/dev/null || true
+          fi
+          wait "$APP_PID" 2>/dev/null || true
+
+          # Collect any crash reports generated after start time.
+          mkdir -p smoke-output/crash-reports
+          find "$HOME/Library/Logs/DiagnosticReports" -maxdepth 2 -type f \( -name '*hongguo*' -o -name '*HongGuo*' \) 2>/dev/null | while read -r f; do
+            cp "$f" smoke-output/crash-reports/ || true
+          done
+
+          echo "=== Player Log ==="
+          cat "$LOG_DIR"/player-*.log 2>/dev/null || echo "(no player log found)"
+          echo "=== Stderr ==="
+          cat smoke-output/stderr.log 2>/dev/null || true
+          echo "=== Process Snapshot ==="
+          cat smoke-output/windows.txt 2>/dev/null || true
+
+          echo "ALIVE=$ALIVE" >> "$GITHUB_ENV"
+          echo "PLAYBACK_SEEN=$PLAYBACK_SEEN" >> "$GITHUB_ENV"
+
+      - name: Upload macOS smoke-test logs and screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-smoke-${{ matrix.arch_label }}
+          path: smoke-output/**
+          if-no-files-found: warn
+
+      - name: Assert smoke-test health
+        run: |
+          if [ "${LEAKED_REFS:-1}" != "0" ]; then
+            echo "ERROR: Found external Homebrew/local dylib references in app bundle!"
+            exit 1
+          fi
+          if [ "${ALIVE:-0}" != "1" ]; then
+            echo "ERROR: HongGuoRust crashed or exited immediately on macOS!"
+            exit 1
+          fi
+          grep -q "native host, overlay and service ready" smoke-output/logs/player-*.log
+          grep -q "first snapshot IPC" smoke-output/logs/player-*.log
+          echo "macOS ${{ matrix.arch_label }} smoke test PASSED (playback_seen=${PLAYBACK_SEEN:-0})!"
