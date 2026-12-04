@@ -328,6 +328,36 @@ pub async fn catalog_preload_series(
     Ok(())
 }
 
+/// Official HongGuo App recommendation feed (`recommend` / `real` / `comic`).
+/// Automatically attaches the user's HongGuo session Cookie when signed in for personalized results.
+#[tauri::command]
+pub async fn catalog_recommend_page(
+    recommend: State<'_, Arc<crate::catalog::hg_recommend::RecommendFeedEngine>>,
+    account: State<'_, Arc<AccountService>>,
+    channel: Option<String>,
+    reset: Option<bool>,
+) -> Result<crate::catalog::hg_recommend::RecommendPage, String> {
+    let recommend = Arc::clone(recommend.inner());
+    let cookie = account.cookie_header();
+    let parsed_channel =
+        crate::catalog::hg_recommend::RecommendChannel::from_ipc(channel.as_deref());
+    let reset = reset.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || {
+        recommend.next_page(parsed_channel, reset, cookie.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Record a drama as seen so future official recommendation batches filter it out across restarts.
+#[tauri::command]
+pub fn catalog_recommend_mark_seen(
+    recommend: State<'_, Arc<crate::catalog::hg_recommend::RecommendFeedEngine>>,
+    series_id: String,
+) {
+    recommend.mark_seen(&series_id);
+}
+
 #[tauri::command]
 pub async fn catalog_play_episode(
     window: WebviewWindow,

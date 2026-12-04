@@ -1,5 +1,5 @@
 import type { Episode } from "../catalog/types";
-import type { RecommendFeedItem } from "./recommendFeed";
+import type { RecommendChannel, RecommendFeedItem } from "./recommendFeed";
 
 export const PLAYER_CONTEXT_EVENT = "player://context";
 export const PLAYER_DISMISSED_EVENT = "player://dismissed";
@@ -60,6 +60,9 @@ export type PlayerOverlayContext =
       feed: RecommendFeedItem[];
       feedIndex: number;
       nextOffset: number | null;
+      channel?: RecommendChannel;
+      hasMore?: boolean;
+      personalized?: boolean;
     }
   | {
       kind: "local";

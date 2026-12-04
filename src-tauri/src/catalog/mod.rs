@@ -5,6 +5,7 @@ pub mod favorites;
 pub(crate) mod hg_crypto;
 mod hg_danmaku;
 pub(crate) mod hg_media;
+pub mod hg_recommend;
 pub(crate) mod hg_signer;
 mod hg_stream;
 mod hgcommunity;

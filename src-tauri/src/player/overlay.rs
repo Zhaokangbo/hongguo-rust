@@ -94,6 +94,8 @@ pub fn create(app: &AppHandle, main: &WebviewWindow) -> tauri::Result<WebviewWin
     #[cfg(target_os = "linux")]
     let builder = builder.transient_for(main)?;
     let overlay = builder.build()?;
+    #[cfg(target_os = "macos")]
+    let _ = overlay.hide();
     sync(main);
     Ok(overlay)
 }

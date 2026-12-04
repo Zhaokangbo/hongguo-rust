@@ -17,7 +17,7 @@ import { RankingsView } from "./RankingsView";
 import { RecommendView } from "./RecommendView";
 import { visibleCatalogProviders, visibleCatalogSeries } from "./discovery";
 import type { OverlayDismissAction } from "../player/overlayContext";
-import type { RecommendFeedItem } from "../player/recommendFeed";
+import type { RecommendChannel, RecommendFeedItem } from "../player/recommendFeed";
 import {
   filterEpisodes, summarizeEpisodes, type EpisodeOrder, type EpisodeStatusFilter,
 } from "./detailEpisodes";
@@ -39,7 +39,11 @@ interface Props {
   onPlayRecommend: (
     feed: RecommendFeedItem[],
     startIndex: number,
-    nextOffset: number | null,
+    options: {
+      channel: RecommendChannel;
+      hasMore: boolean;
+      personalized: boolean;
+    },
   ) => Promise<boolean>;
   startupReady: boolean;
   dismissIntent: { id: number; action: OverlayDismissAction } | null;

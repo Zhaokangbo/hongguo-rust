@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { CatalogView } from "./catalog/CatalogView";
-import { catalogErrorMessage, getCatalogSeries } from "./catalog/api";
+import { catalogErrorMessage, getCatalogSeries, markRecommendSeen } from "./catalog/api";
 import type { SeriesDetail } from "./catalog/types";
 import { createEpisodeQueue } from "./player/episodeQueue";
 import {
   parseOverlayDismissAction, PLAYER_DISMISSED_EVENT, presentPlayerOverlay,
   type OverlayDismissAction, type PlayerOverlayContext,
 } from "./player/overlayContext";
-import type { RecommendFeedItem } from "./player/recommendFeed";
+import type { RecommendChannel, RecommendFeedItem } from "./player/recommendFeed";
 import "./style.css";
 
 function App() {
@@ -88,7 +88,11 @@ function App() {
   const playRecommendFeed = useCallback(async (
     feed: RecommendFeedItem[],
     startIndex: number,
-    nextOffset: number | null,
+    options: {
+      channel: RecommendChannel;
+      hasMore: boolean;
+      personalized: boolean;
+    },
   ): Promise<boolean> => {
     if (transitionRef.current || feed.length === 0) return false;
     const core = window.__TAURI__?.core;
@@ -123,6 +127,7 @@ function App() {
             lastError = new Error("播放器启动失败");
             continue;
           }
+          void markRecommendSeen(detail.series.id).catch(() => {});
           const enrichedFeed = feed.map((item, i) => (
             i === idx
               ? {
@@ -145,7 +150,10 @@ function App() {
             sessionId,
             feed: enrichedFeed,
             feedIndex: idx,
-            nextOffset,
+            nextOffset: options.hasMore ? enrichedFeed.length : null,
+            channel: options.channel,
+            hasMore: options.hasMore,
+            personalized: options.personalized,
           });
           return true;
         } catch (reason) {

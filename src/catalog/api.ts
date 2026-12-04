@@ -2,6 +2,7 @@ import type {
   CatalogProvider, CatalogSearchPage, FavoriteSeries, LocalMedia, ManifestSubscriptionInfo,
   ProviderEpisodeProgress, RankPage, RecentCatalogEpisode, Series, SeriesDetail, WebDavStatus,
 } from "./types";
+import type { OfficialRecommendPage, RecommendChannel } from "../player/recommendFeed";
 
 export interface CatalogRequestOptions {
   signal?: AbortSignal;
@@ -167,6 +168,17 @@ export function playCatalogEpisode(seriesId: string, episodeId: string): Promise
 
 export function preloadCatalogSeries(seriesId: string): Promise<void> {
   return desktopInvoke<void>("catalog_preload_series", { seriesId });
+}
+
+export function getCatalogRecommendPage(
+  channel: RecommendChannel = "recommend",
+  reset = false,
+): Promise<OfficialRecommendPage> {
+  return desktopInvoke<OfficialRecommendPage>("catalog_recommend_page", { channel, reset });
+}
+
+export function markRecommendSeen(seriesId: string): Promise<void> {
+  return desktopInvoke<void>("catalog_recommend_mark_seen", { seriesId });
 }
 
 export function listLocalMedia(): Promise<LocalMedia[]> {

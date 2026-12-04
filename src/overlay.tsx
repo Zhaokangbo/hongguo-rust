@@ -24,12 +24,12 @@ import {
   type OverlayDismissAction, type OverlayNavTarget, type PlayerOverlayContext,
 } from "./player/overlayContext";
 import {
-  mergeRecommendFeed, nextRecommendIndex, seriesToRecommendItem,
-  shouldPrefetchRecommendFeed, type RecommendFeedItem,
+  mergeRecommendFeed, nextRecommendIndex,
+  shouldPrefetchRecommendFeed, type RecommendChannel, type RecommendFeedItem,
 } from "./player/recommendFeed";
 import {
-  catalogErrorMessage, getCatalogSeries, listFavoriteSeries, preloadCatalogSeries,
-  searchCatalogPage, setFavoriteSeries,
+  catalogErrorMessage, getCatalogRecommendPage, getCatalogSeries, listFavoriteSeries,
+  markRecommendSeen, preloadCatalogSeries, setFavoriteSeries,
 } from "./catalog/api";
 import {
   DANMAKU_LANES, fetchEpisodeDanmaku, fetchEpisodeQualities, pickDanmakuLane,
@@ -51,6 +51,11 @@ const RECOMMEND_NAV_ITEMS: Array<{ id: OverlayNavTarget; label: string }> = [
   { id: "local", label: "本地视频" },
   { id: "favorites", label: "我的收藏" },
   { id: "history", label: "观看历史" },
+];
+const RECOMMEND_CHANNELS: Array<{ id: RecommendChannel; label: string }> = [
+  { id: "recommend", label: "综合" },
+  { id: "real", label: "真人" },
+  { id: "comic", label: "漫剧" },
 ];
 
 function formatClock(value?: number): string {
@@ -618,24 +623,20 @@ function OverlayApp() {
 
   const prefetchMoreRecommend = useCallback(async (
     feed: RecommendFeedItem[],
-    nextOffset: number | null,
-  ): Promise<{ feed: RecommendFeedItem[]; nextOffset: number | null }> => {
-    if (nextOffset === null || prefetchFlightRef.current) {
-      return { feed, nextOffset };
+    channel: RecommendChannel,
+    hasMore: boolean,
+  ): Promise<{ feed: RecommendFeedItem[]; hasMore: boolean; personalized?: boolean }> => {
+    if (!hasMore || prefetchFlightRef.current) {
+      return { feed, hasMore };
     }
     prefetchFlightRef.current = true;
     try {
-      const page = await searchCatalogPage("", "hongguo", nextOffset, 24);
-      const converted = page.items
-        .map(seriesToRecommendItem)
-        .filter((item): item is RecommendFeedItem => item !== null);
-      const merged = mergeRecommendFeed(feed, converted);
-      const resolvedNext = page.nextOffset !== null && merged.length > feed.length
-        ? page.nextOffset
-        : null;
-      return { feed: merged, nextOffset: resolvedNext };
+      const page = await getCatalogRecommendPage(channel, false);
+      const merged = mergeRecommendFeed(feed, page.items);
+      const stillHasMore = page.hasMore && merged.length > feed.length;
+      return { feed: merged, hasMore: stillHasMore, personalized: page.personalized };
     } catch {
-      return { feed, nextOffset };
+      return { feed, hasMore };
     } finally {
       prefetchFlightRef.current = false;
     }
@@ -671,23 +672,26 @@ function OverlayApp() {
     };
   }, [context?.kind, context?.kind === "recommend" ? context.feedIndex : -1, context?.kind === "recommend" ? context.feed.length : 0]);
 
-  // Proactively prefetch more HongGuo dramas as user approaches the end of the feed.
+  // Proactively prefetch the next official HongGuo recommendation batch as user nears queue end.
   useEffect(() => {
     if (context?.kind !== "recommend") return;
-    if (!shouldPrefetchRecommendFeed(context.feedIndex, context.feed.length, context.nextOffset !== null)) {
+    const channel: RecommendChannel = context.channel ?? "recommend";
+    const hasMore = context.hasMore ?? (context.nextOffset !== null);
+    if (!shouldPrefetchRecommendFeed(context.feedIndex, context.feed.length, hasMore)) {
       return;
     }
     let alive = true;
-    const baseOffset = context.nextOffset;
-    void prefetchMoreRecommend(context.feed, baseOffset).then(result => {
+    void prefetchMoreRecommend(context.feed, channel, hasMore).then(result => {
       if (!alive || result.feed.length <= context.feed.length) return;
       setContext(curr => {
-        if (!curr || curr.kind !== "recommend") return curr;
+        if (!curr || curr.kind !== "recommend" || (curr.channel ?? "recommend") !== channel) return curr;
         const merged = mergeRecommendFeed(curr.feed, result.feed);
         const updated: PlayerOverlayContext = {
           ...curr,
           feed: merged,
-          nextOffset: result.nextOffset,
+          hasMore: result.hasMore,
+          nextOffset: result.hasMore ? merged.length : null,
+          personalized: result.personalized ?? curr.personalized,
         };
         void updatePlayerOverlayContext(updated).catch(() => {});
         return updated;
@@ -696,10 +700,92 @@ function OverlayApp() {
     return () => { alive = false; };
   }, [context, prefetchMoreRecommend]);
 
+  const switchRecommendChannel = useCallback(async (
+    targetChannel: RecommendChannel,
+    reset = false,
+  ) => {
+    if (context?.kind !== "recommend" || transitionRef.current || busy) return;
+    transitionRef.current = true;
+    setBusy(true);
+    setCommandError("");
+    setDrawerOpen(false);
+    setPopover("none");
+    const label = targetChannel === "real" ? "真人短剧" : targetChannel === "comic" ? "漫剧" : "官方推荐";
+    setSwitchingTitle(reset ? `正在刷新${label}…` : `正在切换${label}…`);
+    try {
+      const core = window.__TAURI__?.core;
+      if (!core) throw new Error("桌面桥接不可用");
+      const page = await getCatalogRecommendPage(targetChannel, reset);
+      if (page.items.length === 0) {
+        throw new Error("未获取到新的推荐剧集，请稍后重试");
+      }
+      const maxAttempts = Math.min(3, page.items.length);
+      let lastErr: unknown = null;
+      for (let idx = 0; idx < maxAttempts; idx += 1) {
+        const candidate = page.items[idx];
+        try {
+          const detail = await getCatalogSeries(candidate.id);
+          const epIdx = detail.episodes.findIndex(ep => ep.playable !== false);
+          if (epIdx < 0) continue;
+          const firstEp = detail.episodes[epIdx];
+          const sessionId = await core.invoke<number>("catalog_play_episode", {
+            seriesId: detail.series.id,
+            episodeId: firstEp.id,
+          });
+          if (!Number.isSafeInteger(sessionId) || sessionId <= 0) continue;
+          void markRecommendSeen(detail.series.id).catch(() => {});
+          const enrichedFeed = page.items.map((item, i) => (
+            i === idx
+              ? {
+                  ...item,
+                  title: detail.series.title || item.title,
+                  description: detail.series.description || item.description,
+                  genre: detail.series.genre || item.genre,
+                  badge: detail.series.badge || item.badge,
+                  coverUrl: detail.series.coverUrl ?? item.coverUrl ?? null,
+                  episodeCount: detail.episodes.length || item.episodeCount,
+                }
+              : item
+          ));
+          const nextContext: PlayerOverlayContext = {
+            kind: "recommend",
+            seriesId: detail.series.id,
+            seriesTitle: detail.series.title || candidate.title,
+            episodes: detail.episodes,
+            index: epIdx,
+            sessionId,
+            feed: enrichedFeed,
+            feedIndex: idx,
+            nextOffset: page.hasMore ? enrichedFeed.length : null,
+            channel: targetChannel,
+            hasMore: page.hasMore,
+            personalized: page.personalized,
+          };
+          setContext(nextContext);
+          await updatePlayerOverlayContext(nextContext);
+          showPulse("info", reset ? `已换一批 · ${nextContext.seriesTitle}` : `${label} · ${nextContext.seriesTitle}`);
+          revealHud();
+          return;
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw lastErr ?? new Error("未能播放新批次推荐剧集");
+    } catch (reason) {
+      setCommandError(catalogErrorMessage(reason));
+    } finally {
+      setSwitchingTitle("");
+      transitionRef.current = false;
+      setBusy(false);
+    }
+  }, [context, busy, showPulse, revealHud]);
+
   const switchRecommendDrama = useCallback(async (delta: number) => {
     if (context?.kind !== "recommend" || transitionRef.current || busy) return;
+    const channel: RecommendChannel = context.channel ?? "recommend";
     let workingFeed = context.feed;
-    let workingNextOffset = context.nextOffset;
+    let workingHasMore = context.hasMore ?? (context.nextOffset !== null);
+    let workingPersonalized = context.personalized;
     let targetIndex = nextRecommendIndex(context.feedIndex, delta, workingFeed.length);
 
     if (delta < 0 && context.feedIndex === 0) {
@@ -709,16 +795,17 @@ function OverlayApp() {
     }
 
     if (delta > 0 && targetIndex === context.feedIndex) {
-      if (workingNextOffset !== null) {
-        setSwitchingTitle("正在加载更多推荐…");
-        const more = await prefetchMoreRecommend(workingFeed, workingNextOffset);
+      if (workingHasMore) {
+        setSwitchingTitle("正在拉取下一批官方推荐…");
+        const more = await prefetchMoreRecommend(workingFeed, channel, workingHasMore);
         workingFeed = more.feed;
-        workingNextOffset = more.nextOffset;
+        workingHasMore = more.hasMore;
+        workingPersonalized = more.personalized ?? workingPersonalized;
         targetIndex = nextRecommendIndex(context.feedIndex, delta, workingFeed.length);
       }
       if (targetIndex === context.feedIndex) {
         setSwitchingTitle("");
-        showPulse("info", "已刷完当前推荐");
+        showPulse("info", "点击右上角「换一批」获取新推荐");
         revealHud();
         return;
       }
@@ -750,6 +837,7 @@ function OverlayApp() {
       if (!Number.isSafeInteger(sessionId) || sessionId <= 0) {
         throw new Error("切换推荐播放失败");
       }
+      void markRecommendSeen(detail.series.id).catch(() => {});
 
       const enrichedFeed = workingFeed.map((item, idx) => (
         idx === targetIndex
@@ -774,7 +862,10 @@ function OverlayApp() {
         sessionId,
         feed: enrichedFeed,
         feedIndex: targetIndex,
-        nextOffset: workingNextOffset,
+        nextOffset: workingHasMore ? enrichedFeed.length : null,
+        channel,
+        hasMore: workingHasMore,
+        personalized: workingPersonalized,
       };
       setContext(nextContext);
       await updatePlayerOverlayContext(nextContext);
@@ -786,7 +877,8 @@ function OverlayApp() {
         ...context,
         feed: workingFeed,
         feedIndex: targetIndex,
-        nextOffset: workingNextOffset,
+        hasMore: workingHasMore,
+        nextOffset: workingHasMore ? workingFeed.length : null,
       };
       setContext(fallbackContext);
       setCommandError(catalogErrorMessage(reason));
@@ -1127,6 +1219,12 @@ function OverlayApp() {
   const isHongGuoSeries = Boolean(activeSeriesId && activeSeriesId.startsWith("hongguo:"));
   const isCurrentFavorited = Boolean(activeSeriesId && favoriteIds.has(activeSeriesId));
   const currentEpisode = isSeriesLike && context ? context.episodes[context.index] ?? null : null;
+  const activeRecommendChannel: RecommendChannel = context?.kind === "recommend"
+    ? (context.channel ?? "recommend")
+    : "recommend";
+
+  // Keep transparent overlay completely empty when no active playback context is attached.
+  if (!context) return null;
 
   return (
     <div
@@ -1311,8 +1409,36 @@ function OverlayApp() {
               </nav>
             </div>
             <div className="nf-top-right">
+              <div className="nf-rec-channel-bar" role="tablist" aria-label="官方推荐频道">
+                {RECOMMEND_CHANNELS.map(ch => (
+                  <button
+                    key={ch.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeRecommendChannel === ch.id}
+                    className={"nf-rec-channel-btn" + (activeRecommendChannel === ch.id ? " is-active" : "")}
+                    disabled={busy}
+                    onClick={() => {
+                      if (ch.id !== activeRecommendChannel) {
+                        void switchRecommendChannel(ch.id, false);
+                      }
+                    }}
+                  >
+                    {ch.label}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                className="nf-rec-refresh-btn"
+                disabled={busy}
+                title="向官方拉取一批全新的推荐短剧"
+                onClick={() => void switchRecommendChannel(activeRecommendChannel, true)}
+              >
+                换一批
+              </button>
               <span className="nf-rec-counter" title="使用鼠标滚轮、方向键 ↑↓ 或上下拖动切换推荐短剧">
-                推荐 · 第 {context.feedIndex + 1} 部
+                {context.personalized ? "个性化 · " : ""}第 {context.feedIndex + 1} 部
               </span>
               <button
                 type="button"

@@ -101,6 +101,7 @@ fn main() {
     let progress = Arc::new(ProviderProgressStore::new());
     let favorites = Arc::new(FavoritesStore::new());
     let account = Arc::new(AccountService::new());
+    let recommend = Arc::new(catalog::hg_recommend::RecommendFeedEngine::new());
     let preferences = Arc::new(PreferencesStore::new());
     let posters = Arc::new(PosterCache::new());
     let startup_media = StartupMedia(Mutex::new(extract_startup_media()));
@@ -110,6 +111,7 @@ fn main() {
         .manage(progress)
         .manage(favorites)
         .manage(account)
+        .manage(recommend)
         .manage(preferences)
         .manage(posters)
         .manage(manifest)
@@ -243,6 +245,8 @@ fn main() {
             commands::catalog_detail,
             commands::catalog_rankings,
             commands::catalog_preload_series,
+            commands::catalog_recommend_page,
+            commands::catalog_recommend_mark_seen,
             commands::catalog_play_episode,
             commands::catalog_episode_qualities,
             commands::catalog_episode_danmaku,

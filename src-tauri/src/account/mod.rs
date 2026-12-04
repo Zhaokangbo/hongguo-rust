@@ -86,6 +86,15 @@ impl AccountService {
         }
     }
 
+    /// Internal-only HongGuo session Cookie for personalized official recommendation feeds.
+    /// Never exposed to WebView IPC or logged.
+    pub(crate) fn cookie_header(&self) -> Option<String> {
+        self.store
+            .get()
+            .map(|c| c.cookie)
+            .filter(|s| !s.trim().is_empty())
+    }
+
     pub fn status(&self) -> AccountStatusSnapshot {
         let creds = self.store.get();
         let cache = self.cache.lock().ok();

@@ -1,5 +1,15 @@
 import type { RankItem, Series } from "../catalog/types";
 
+export type RecommendChannel = "recommend" | "real" | "comic";
+
+export interface OfficialRecommendPage {
+  channel: RecommendChannel;
+  items: RecommendFeedItem[];
+  hasMore: boolean;
+  personalized: boolean;
+  seenCount: number;
+}
+
 export interface RecommendFeedItem {
   id: string;
   title: string;
