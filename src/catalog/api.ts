@@ -166,8 +166,11 @@ export function playCatalogEpisode(seriesId: string, episodeId: string): Promise
   return desktopInvoke<number>("catalog_play_episode", { seriesId, episodeId });
 }
 
-export function preloadCatalogSeries(seriesId: string): Promise<void> {
-  return desktopInvoke<void>("catalog_preload_series", { seriesId });
+export function preloadCatalogSeries(seriesId: string, firstVid?: string): Promise<void> {
+  return desktopInvoke<void>("catalog_preload_series", {
+    seriesId,
+    ...(firstVid ? { firstVid } : {}),
+  });
 }
 
 export function getCatalogRecommendPage(

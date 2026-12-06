@@ -13,7 +13,7 @@
 [![Tech](https://img.shields.io/badge/Built%20with-Rust%20%2B%20Tauri%202%20%2B%20libmpv-orange?style=flat-square)](#技术架构与工程亮点)
 [![License](https://img.shields.io/github/license/Zhaokangbo/hongguo-rust?style=flat-square&label=License)](LICENSE)
 
-[**立即下载全平台安装包**](https://github.com/Zhaokangbo/hongguo-rust/releases/latest) · [**界面预览**](#界面预览) · [**核心功能**](#核心功能v061) · [**技术亮点**](#技术架构与工程亮点) · [**常见问题**](#常见问题-faq) · [**本地构建**](#本地开发与构建)
+[**立即下载全平台安装包**](https://github.com/Zhaokangbo/hongguo-rust/releases/latest) · [**界面预览**](#界面预览) · [**核心功能**](#核心功能v062) · [**更新日志**](CHANGELOG.md) · [**技术亮点**](#技术架构与工程亮点) · [**常见问题**](#常见问题-faq) · [**本地构建**](#本地开发与构建)
 
 </div>
 
@@ -66,7 +66,7 @@
 
 ---
 
-## 核心功能（v0.6.1）
+## 核心功能（v0.6.2）
 
 ### 1. 打开即播「官方推荐」刷剧、官方榜单与 1080P 高清播放
 - **直连红果官方推荐流（含登录态个性化推荐）**：启动软件直接进入原生「推荐」页并自动播放，接入红果 App 官方推荐接口（`综合推荐 / 真人短剧 / 漫剧` 三频道切换 + 无限续刷 + 540 部跨重启去重记忆）；登录红果账号后自动获取个性化推荐，支持 **鼠标滚轮 / 拖拽上下滑 / 键盘 `↑` `↓` / 右侧快捷栏 / 换一批** 无缝切剧，后台自动预加载接下来 2 部短剧的详情、1080P 播放模型与首屏 512 KiB 视频数据。

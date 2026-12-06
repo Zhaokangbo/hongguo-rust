@@ -642,7 +642,7 @@ function OverlayApp() {
     }
   }, []);
 
-  // Proactively warm up the next 2 recommended dramas (detail + 1080P stream + 512 KiB MP4 prefix)
+  // Proactively warm up the next 2 recommended dramas (1080P stream + 512 KiB MP4 prefix + detail)
   // in RAM while the user watches the current drama so swiping down feels near-instant.
   useEffect(() => {
     if (context?.kind !== "recommend") return;
@@ -650,27 +650,73 @@ function OverlayApp() {
     const next2 = context.feed[context.feedIndex + 2];
     const ttlMs = 4 * 60 * 1000;
 
-    const triggerPreload = (id: string) => {
+    const triggerPreload = (item: RecommendFeedItem) => {
       const now = Date.now();
-      const prev = preloadedSeriesRef.current.get(id);
+      const prev = preloadedSeriesRef.current.get(item.id);
       if (prev && now - prev < ttlMs) return;
-      preloadedSeriesRef.current.set(id, now);
-      void preloadCatalogSeries(id).catch(() => {
-        preloadedSeriesRef.current.delete(id);
+      preloadedSeriesRef.current.set(item.id, now);
+      void preloadCatalogSeries(item.id, item.firstVid).catch(() => {
+        preloadedSeriesRef.current.delete(item.id);
       });
     };
 
     const timers: number[] = [];
     if (next1?.id) {
-      timers.push(window.setTimeout(() => triggerPreload(next1.id), 120));
+      timers.push(window.setTimeout(() => triggerPreload(next1), 120));
     }
     if (next2?.id) {
-      timers.push(window.setTimeout(() => triggerPreload(next2.id), 750));
+      timers.push(window.setTimeout(() => triggerPreload(next2), 750));
     }
     return () => {
       for (const t of timers) window.clearTimeout(t);
     };
   }, [context?.kind, context?.kind === "recommend" ? context.feedIndex : -1, context?.kind === "recommend" ? context.feed.length : 0]);
+
+  // Background hydration: when a Recommend drama fast-started via `firstVid` (1 provisional episode),
+  // fetch the full episode directory asynchronously without blocking playback.
+  useEffect(() => {
+    if (context?.kind !== "recommend") return;
+    const currentItem = context.feed[context.feedIndex];
+    const expectedCount = currentItem?.episodeCount ?? 1;
+    if (context.episodes.length > 1 || expectedCount <= 1) return;
+    let alive = true;
+    const targetSeriesId = context.seriesId;
+    const targetEpId = context.episodes[context.index]?.id;
+    void getCatalogSeries(targetSeriesId).then(detail => {
+      if (!alive || detail.episodes.length <= 1) return;
+      setContext(curr => {
+        if (!curr || curr.kind !== "recommend" || curr.seriesId !== targetSeriesId) return curr;
+        const resolvedIdx = Math.max(0, detail.episodes.findIndex(ep => ep.id === targetEpId));
+        const enrichedFeed = curr.feed.map(item => (
+          item.id === targetSeriesId
+            ? {
+                ...item,
+                title: detail.series.title || item.title,
+                description: detail.series.description || item.description,
+                genre: detail.series.genre || item.genre,
+                badge: detail.series.badge || item.badge,
+                coverUrl: detail.series.coverUrl ?? item.coverUrl ?? null,
+                episodeCount: detail.episodes.length,
+              }
+            : item
+        ));
+        const updated: PlayerOverlayContext = {
+          ...curr,
+          seriesTitle: detail.series.title || curr.seriesTitle,
+          episodes: detail.episodes,
+          index: resolvedIdx,
+          feed: enrichedFeed,
+        };
+        void updatePlayerOverlayContext(updated).catch(() => {});
+        return updated;
+      });
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [
+    context?.kind,
+    context?.kind === "recommend" ? context.seriesId : "",
+    context?.kind === "recommend" ? context.episodes.length : 0,
+  ]);
 
   // Proactively prefetch the next official HongGuo recommendation batch as user nears queue end.
   useEffect(() => {
@@ -824,6 +870,43 @@ function OverlayApp() {
     try {
       const core = window.__TAURI__?.core;
       if (!core) throw new Error("桌面桥接不可用");
+      if (targetItem.firstVid) {
+        const sessionId = await core.invoke<number>("catalog_play_episode", {
+          seriesId: targetItem.id,
+          episodeId: targetItem.firstVid,
+          episodeCount: Math.max(1, targetItem.episodeCount),
+          episodeNumber: 1,
+        });
+        if (Number.isSafeInteger(sessionId) && sessionId > 0) {
+          void markRecommendSeen(targetItem.id).catch(() => {});
+          const nextContext: PlayerOverlayContext = {
+            kind: "recommend",
+            seriesId: targetItem.id,
+            seriesTitle: targetItem.title,
+            episodes: [{
+              id: targetItem.firstVid,
+              number: 1,
+              title: `${targetItem.title} · 第 1 集`,
+              runtimeLabel: "",
+              playable: true,
+            }],
+            index: 0,
+            sessionId,
+            feed: workingFeed,
+            feedIndex: targetIndex,
+            nextOffset: workingHasMore ? workingFeed.length : null,
+            channel,
+            hasMore: workingHasMore,
+            personalized: workingPersonalized,
+          };
+          setContext(nextContext);
+          await updatePlayerOverlayContext(nextContext);
+          showPulse("info", `${delta > 0 ? "↓ 下一部" : "↑ 上一部"} · ${nextContext.seriesTitle}`);
+          revealHud();
+          return;
+        }
+      }
+
       const detail = await getCatalogSeries(targetItem.id);
       const epIdx = detail.episodes.findIndex(ep => ep.playable !== false);
       if (epIdx < 0) {
@@ -833,6 +916,8 @@ function OverlayApp() {
       const sessionId = await core.invoke<number>("catalog_play_episode", {
         seriesId: detail.series.id,
         episodeId: firstEp.id,
+        episodeCount: detail.episodes.length,
+        episodeNumber: firstEp.number,
       });
       if (!Number.isSafeInteger(sessionId) || sessionId <= 0) {
         throw new Error("切换推荐播放失败");
@@ -1523,7 +1608,7 @@ function OverlayApp() {
               <span className="nf-rec-pill">{currentRecommendItem.genre}</span>
             )}
             <span className="nf-rec-pill">
-              {currentEpisode ? `第 ${currentEpisode.number} 集` : "第 1 集"} / 共 {context.episodes.length} 集
+              {currentEpisode ? `第 ${currentEpisode.number} 集` : "第 1 集"} / 共 {Math.max(context.episodes.length, currentRecommendItem?.episodeCount ?? 1)} 集
             </span>
           </div>
           <button
@@ -1615,7 +1700,7 @@ function OverlayApp() {
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" />
             </svg>
-            <span>{context.index + 1}/{context.episodes.length}</span>
+            <span>{context.index + 1}/{Math.max(context.episodes.length, currentRecommendItem?.episodeCount ?? 1)}</span>
           </button>
 
           <button

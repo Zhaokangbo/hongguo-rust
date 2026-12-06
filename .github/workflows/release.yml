@@ -320,31 +320,46 @@ jobs:
           ls -lh release-assets/
           cat release-assets/SHA256SUMS.txt
 
-          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
-          ## HongGuoRust ${TAG} - Windows / macOS / Linux Multi-Platform Release
+          CHANGELOG_BODY="$(python3 - "$TAG" <<'PY'
+          import re, sys
+          tag = sys.argv[1].strip()
+          ver = tag.lstrip("v")
+          try:
+              text = open("CHANGELOG.md", "r", encoding="utf-8").read()
+          except OSError:
+              sys.exit(0)
+          pattern = re.compile(rf"^##\s+v?{re.escape(ver)}\b[^\n]*\n(.*?)(?=^##\s+|\Z)", re.M | re.S)
+          m = pattern.search(text)
+          if m:
+              print(m.group(1).strip())
+          PY
+          )"
 
-          ### Downloads
-          - **Windows x64 Installer (Recommended)**: \`HongGuoRust-${VERSION}-windows-x64-setup.exe\` (includes \`libmpv-2.dll\` & \`vulkan-1.dll\`)
-          - **Windows x64 Portable ZIP**: \`HongGuoRust-${VERSION}-windows-x64-portable.zip\`
-          - **macOS Apple Silicon (M1–M4)**: \`HongGuoRust-${VERSION}-macos-arm64.dmg\` (bundles \`libmpv\` & frameworks)
-          - **macOS Intel (x64)**: \`HongGuoRust-${VERSION}-macos-x64.dmg\` (bundles \`libmpv\` & frameworks)
-          - **Linux x64 Debian/Ubuntu**: \`HongGuoRust-${VERSION}-linux-x64.deb\`
-          - **Linux x64 Portable AppImage**: \`HongGuoRust-${VERSION}-linux-x64.AppImage\`
-          - **Checksums**: \`SHA256SUMS.txt\`
+          if [ -z "$CHANGELOG_BODY" ]; then
+            CHANGELOG_BODY="$(git log -1 --pretty='- %s' "$GITHUB_SHA" 2>/dev/null || echo '- 常规版本更新与稳定性优化')"
+          fi
 
-          > macOS note: First launch on unsigned/ad-hoc builds may require right-click → Open (or \`xattr -cr /Applications/HongGuoRust.app\`).
+          {
+            echo "## HongGuoRust ${TAG} 更新日志"
+            echo ""
+            echo "### 本次更新内容"
+            echo "$CHANGELOG_BODY"
+            echo ""
+            echo "### 全平台安装包下载"
+            echo "- **Windows x64 安装版（推荐）**：\`HongGuoRust-${VERSION}-windows-x64-setup.exe\`（已内置 \`libmpv-2.dll\` 与 \`vulkan-1.dll\`）"
+            echo "- **Windows x64 绿色便携版**：\`HongGuoRust-${VERSION}-windows-x64-portable.zip\`（解压双击 \`hongguorust.exe\` 即用）"
+            echo "- **macOS Apple Silicon (M1–M4)**：\`HongGuoRust-${VERSION}-macos-arm64.dmg\`（已内置 \`libmpv\` 依赖框架）"
+            echo "- **macOS Intel (x64)**：\`HongGuoRust-${VERSION}-macos-x64.dmg\`（已内置 \`libmpv\` 依赖框架）"
+            echo "- **Linux x64 Debian / Ubuntu**：\`HongGuoRust-${VERSION}-linux-x64.deb\`"
+            echo "- **Linux x64 便携版**：\`HongGuoRust-${VERSION}-linux-x64.AppImage\`"
+            echo "- **校验文件**：\`SHA256SUMS.txt\`"
+            echo ""
+            echo "> **安装提示**：开源项目暂无商业代码签名证书。Windows SmartScreen 弹窗可点「更多信息 → 仍要运行」；macOS 首次打开若提示未验证开发者，可右键点「打开」或在终端执行 \`xattr -cr /Applications/HongGuoRust.app\`。"
+          } > "$RUNNER_TEMP/release-notes.md"
 
-          ### Highlights
-          - Native HongGuo Rankings page covering all 10 official charts (热播榜 / 真人剧榜 / 漫剧榜 / AI剧榜 / 新剧榜 / 热搜榜 / 必看榜 / 收藏榜 / 臻果榜 / 预约榜) with Top 100 pagination, live heat/score metrics & one-click play
-          - Cross-platform Windows / macOS (Apple Silicon & Intel) / Linux desktop releases (with seamless Linux XWayland embedded playback & `.deb` GPL-3.0-only AppStream metadata)
-          - Full episode directory resolution via App API (bypassing website 3-5 episode preview truncation, supporting up to 5,000 episodes)
-          - Official HongGuo App QR-code login with encrypted local session storage (Windows DPAPI; macOS/Linux authenticated AES-128-CBC + SHA-512 MAC with \`0600\` permissions)
-          - Bidirectional cloud sync: App favorites, watch history merge, live playback progress upload & App reservations
-          - Real HongGuo short drama catalog discovery, pure-Rust Medusa v5 signing, on-the-fly MP4 CENC AES-128-CTR decryption, live quality switching (up to 1080P) & 8-lane rolling danmaku
-          - Local video library, WebDAV (Alist/NAS) & remote/local JSON manifests
-          EOF
+          cat "$RUNNER_TEMP/release-notes.md"
 
-          TITLE="HongGuoRust ${TAG} (Windows / macOS / Linux)"
+          TITLE="HongGuoRust ${TAG}（Windows / macOS / Linux）"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
               --title "$TITLE" \

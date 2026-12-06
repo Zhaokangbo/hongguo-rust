@@ -93,18 +93,40 @@ fn main() {
     let library = Arc::new(LocalLibrary::new());
     let manifest = Arc::new(OwnedManifestStore::new());
     let webdav = Arc::new(WebDavStore::new());
-    let catalog = Arc::new(CatalogService::with_webdav(
+    let device_session = Arc::new(catalog::hg_signer::PlaybackDeviceSession::default());
+    let catalog = Arc::new(CatalogService::with_webdav_and_device_session(
         Arc::clone(&library),
         Arc::clone(&manifest),
         Arc::clone(&webdav),
+        Arc::clone(&device_session),
     ));
     let progress = Arc::new(ProviderProgressStore::new());
     let favorites = Arc::new(FavoritesStore::new());
     let account = Arc::new(AccountService::new());
-    let recommend = Arc::new(catalog::hg_recommend::RecommendFeedEngine::new());
+    let recommend = Arc::new(
+        catalog::hg_recommend::RecommendFeedEngine::with_device_session(Arc::clone(
+            &device_session,
+        )),
+    );
     let preferences = Arc::new(PreferencesStore::new());
     let posters = Arc::new(PosterCache::new());
-    let startup_media = StartupMedia(Mutex::new(extract_startup_media()));
+    let has_cli_media = extract_startup_media();
+    let should_warmup_recommend = has_cli_media.is_none();
+    let startup_media = StartupMedia(Mutex::new(has_cli_media));
+    let warmup_catalog = Arc::clone(&catalog);
+    let warmup_account = Arc::clone(&account);
+    let warmup_recommend = Arc::clone(&recommend);
+    if should_warmup_recommend {
+        // Start warming the official Recommend feed + Drama #0's 1080P stream at T=0ms
+        // in parallel with WebView2 initialization so playback starts nearly instantly!
+        std::thread::Builder::new()
+            .name("hg-startup-warmup".into())
+            .spawn(move || {
+                let cookie = warmup_account.cookie_header();
+                warmup_recommend.warmup_startup(&warmup_catalog, cookie.as_deref());
+            })
+            .ok();
+    }
     tauri::Builder::default()
         .manage(catalog)
         .manage(library)

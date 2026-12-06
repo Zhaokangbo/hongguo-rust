@@ -112,6 +112,42 @@ function App() {
         const candidate = feed[idx];
         if (!candidate) break;
         try {
+          // Fast-start path: when the official feed already provides `firstVid`, start 1080P
+          // playback immediately without blocking ~620ms on full episode-directory fetches.
+          // The overlay hydrates the complete episode list in the background right after launch.
+          if (candidate.firstVid) {
+            const sessionId = await core.invoke<number>("catalog_play_episode", {
+              seriesId: candidate.id,
+              episodeId: candidate.firstVid,
+              episodeCount: Math.max(1, candidate.episodeCount),
+              episodeNumber: 1,
+            });
+            if (Number.isSafeInteger(sessionId) && sessionId > 0) {
+              void markRecommendSeen(candidate.id).catch(() => {});
+              await launchOverlay({
+                kind: "recommend",
+                seriesId: candidate.id,
+                seriesTitle: candidate.title,
+                episodes: [{
+                  id: candidate.firstVid,
+                  number: 1,
+                  title: `${candidate.title} · 第 1 集`,
+                  runtimeLabel: "",
+                  playable: true,
+                }],
+                index: 0,
+                sessionId,
+                feed,
+                feedIndex: idx,
+                nextOffset: options.hasMore ? feed.length : null,
+                channel: options.channel,
+                hasMore: options.hasMore,
+                personalized: options.personalized,
+              });
+              return true;
+            }
+          }
+
           const detail = await getCatalogSeries(candidate.id);
           const epIdx = detail.episodes.findIndex(ep => ep.playable !== false);
           if (epIdx < 0) {
@@ -122,6 +158,8 @@ function App() {
           const sessionId = await core.invoke<number>("catalog_play_episode", {
             seriesId: detail.series.id,
             episodeId: firstEp.id,
+            episodeCount: detail.episodes.length,
+            episodeNumber: firstEp.number,
           });
           if (!Number.isSafeInteger(sessionId) || sessionId <= 0) {
             lastError = new Error("播放器启动失败");

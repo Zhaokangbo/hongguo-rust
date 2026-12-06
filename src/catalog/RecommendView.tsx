@@ -124,12 +124,26 @@ export function RecommendView({
   if ((loading || launching) && !error) {
     return (
       <section className="nf-rec-splash" role="status" aria-label="正在进入推荐刷剧">
-        <span className="nf-red-loader" />
-        <h2>{launching ? "正在进入红果官方推荐…" : "正在拉取红果官方推荐流…"}</h2>
-        <p>进入后支持鼠标滚轮、方向键 ↑↓ 或上下滑动无缝切剧，看过自动去重</p>
-        <button type="button" className="nf-btn-secondary" onClick={onGoHome}>
-          先逛逛首页
-        </button>
+        {featured && (
+          <>
+            <div className={"nf-rec-splash-bg artwork-" + featured.artwork} aria-hidden="true">
+              <CoverImage url={featured.coverUrl} seriesId={featured.id} eager priority />
+            </div>
+            <div className="nf-rec-splash-scrim" aria-hidden="true" />
+          </>
+        )}
+        <div className="nf-rec-splash-inner">
+          <span className="nf-red-loader" />
+          <h2>{featured ? `即将播放 · ${featured.title}` : (launching ? "正在进入红果官方推荐…" : "正在拉取红果官方推荐流…")}</h2>
+          <p>
+            {featured
+              ? `${featured.genre || "官方推荐"} · ${featured.badge || `共 ${featured.episodeCount} 集`} · 正在秒开 1080P 画面`
+              : "进入后支持鼠标滚轮、方向键 ↑↓ 或上下滑动无缝切剧，看过自动去重"}
+          </p>
+          <button type="button" className="nf-btn-secondary" onClick={onGoHome}>
+            先逛逛首页
+          </button>
+        </div>
       </section>
     );
   }

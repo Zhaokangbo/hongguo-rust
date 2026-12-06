@@ -23,6 +23,7 @@ export interface RecommendFeedItem {
   metricText?: string;
   rank?: number;
   tags?: string[];
+  firstVid?: string;
 }
 
 export function isRecommendFeedItem(value: unknown): value is RecommendFeedItem {

@@ -318,13 +318,25 @@ pub fn catalog_cancel_request(catalog: State<'_, Arc<CatalogService>>, request_i
 }
 
 /// Best-effort background warm-up for the upcoming Recommend drama (detail + 1080P stream header).
+/// When `first_vid` is already known from the official feed, warms the 1080P stream directly first.
 #[tauri::command]
 pub async fn catalog_preload_series(
     catalog: State<'_, Arc<CatalogService>>,
     series_id: String,
+    first_vid: Option<String>,
 ) -> Result<(), String> {
     let catalog = Arc::clone(catalog.inner());
-    let _ = tauri::async_runtime::spawn_blocking(move || catalog.preload_series(&series_id)).await;
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(ref vid) = first_vid {
+            if !vid.trim().is_empty() {
+                let _ = catalog.preload_episode(&series_id, vid.trim());
+                let _ = catalog.detail(&series_id);
+                return Ok(());
+            }
+        }
+        catalog.preload_series(&series_id)
+    })
+    .await;
     Ok(())
 }
 
@@ -365,19 +377,35 @@ pub async fn catalog_play_episode(
     episode_id: String,
     quality: Option<u32>,
     resume_sec: Option<f64>,
+    episode_count: Option<usize>,
+    episode_number: Option<usize>,
 ) -> Result<u64, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let catalog = window.state::<Arc<CatalogService>>();
         let player = window.state::<PlayerService>();
-        let detail = catalog.detail(&series_id)?;
-        let scoped_series_id = detail.series.id;
-        let episode_count = detail.series.episode_count.max(detail.episodes.len());
-        let episode_number = detail
-            .episodes
-            .iter()
-            .find(|ep| ep.id == episode_id)
-            .map(|ep| ep.number)
-            .unwrap_or(1);
+        // Fast-start path for HongGuo Recommend when `first_vid` + `episode_count` are already
+        // known from the official feed: jump straight to 1080P stream playback without blocking
+        // ~620ms on SSR detail + directory fetches.
+        let (scoped_series_id, ep_count, ep_number) =
+            if series_id.starts_with("hongguo:") && episode_count.is_some() {
+                (
+                    series_id.clone(),
+                    episode_count.unwrap_or(1).max(1),
+                    episode_number.unwrap_or(1).max(1),
+                )
+            } else {
+                let detail = catalog.detail(&series_id)?;
+                let count = detail.series.episode_count.max(detail.episodes.len());
+                let number = detail
+                    .episodes
+                    .iter()
+                    .find(|ep| ep.id == episode_id)
+                    .map(|ep| ep.number)
+                    .unwrap_or(1);
+                (detail.series.id, count, number)
+            };
+        let episode_count = ep_count;
+        let episode_number = ep_number;
         match catalog.resolve_episode_with_quality(&series_id, &episode_id, quality)? {
             MediaTarget::Https(url) => player.open_catalog_https(url, scoped_series_id, episode_id),
             MediaTarget::LocalLibrary(id) => player.open_library(id),

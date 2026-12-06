@@ -796,7 +796,7 @@ struct CachedRankPage {
 
 pub struct HongGuoRealProvider {
     cookies: MemoryCookies,
-    device_session: PlaybackDeviceSession,
+    device_session: Arc<PlaybackDeviceSession>,
     v5_signer: Signer,
     v3_signer: Signer,
     stream_proxy: HgStreamProxy,
@@ -819,9 +819,13 @@ impl Default for HongGuoRealProvider {
 
 impl HongGuoRealProvider {
     pub fn new() -> Self {
+        Self::with_device_session(Arc::new(PlaybackDeviceSession::default()))
+    }
+
+    pub fn with_device_session(device_session: Arc<PlaybackDeviceSession>) -> Self {
         Self {
             cookies: MemoryCookies::default(),
-            device_session: PlaybackDeviceSession::default(),
+            device_session,
             v5_signer: Signer::new(true),
             v3_signer: Signer::new(false),
             stream_proxy: HgStreamProxy::default(),
@@ -2084,6 +2088,14 @@ impl ContentProvider for HongGuoRealProvider {
         let rendition = self.resolve_rendition_for_quality(&first_ep.id, None)?;
         self.stream_proxy
             .preload_rendition(&first_ep.id, &rendition)
+    }
+
+    fn preload_episode(&self, series_id: &str, episode_id: &str) -> Result<(), String> {
+        if !is_numeric_id(series_id) || !is_numeric_id(episode_id) {
+            return Ok(());
+        }
+        let rendition = self.resolve_rendition_for_quality(episode_id, None)?;
+        self.stream_proxy.preload_rendition(episode_id, &rendition)
     }
 
     fn episode_qualities(

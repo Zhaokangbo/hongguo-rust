@@ -2741,14 +2741,46 @@ select:focus-visible {
    ========================================================================== */
 
 .nf-rec-splash {
+  position: relative;
+  overflow: hidden;
   min-height: calc(100vh - 96px);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 14px;
   padding: 96px 24px 48px;
   text-align: center;
+}
+
+.nf-rec-splash-bg {
+  position: absolute;
+  inset: 0;
+  transform: scale(1.08);
+  filter: blur(28px) saturate(1.1);
+  opacity: 0.36;
+  pointer-events: none;
+}
+
+.nf-rec-splash-bg img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.nf-rec-splash-scrim {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle at 50% 45%, rgba(12, 12, 14, 0.56) 0%, rgba(10, 10, 12, 0.92) 78%);
+  pointer-events: none;
+}
+
+.nf-rec-splash-inner {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
 }
 
 .nf-rec-splash h2 {

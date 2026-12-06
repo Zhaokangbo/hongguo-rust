@@ -91,27 +91,48 @@ impl Default for CatalogService {
 impl CatalogService {
     #[allow(dead_code)]
     pub fn new(library: Arc<LocalLibrary>, manifest: Arc<OwnedManifestStore>) -> Self {
-        Self::build(library, manifest, None)
+        Self::build(
+            library,
+            manifest,
+            None,
+            Arc::new(super::hg_signer::PlaybackDeviceSession::default()),
+        )
     }
 
+    #[allow(dead_code)]
     pub fn with_webdav(
         library: Arc<LocalLibrary>,
         manifest: Arc<OwnedManifestStore>,
         webdav: Arc<WebDavStore>,
     ) -> Self {
-        Self::build(library, manifest, Some(webdav))
+        Self::build(
+            library,
+            manifest,
+            Some(webdav),
+            Arc::new(super::hg_signer::PlaybackDeviceSession::default()),
+        )
+    }
+
+    pub fn with_webdav_and_device_session(
+        library: Arc<LocalLibrary>,
+        manifest: Arc<OwnedManifestStore>,
+        webdav: Arc<WebDavStore>,
+        device_session: Arc<super::hg_signer::PlaybackDeviceSession>,
+    ) -> Self {
+        Self::build(library, manifest, Some(webdav), device_session)
     }
 
     fn build(
         library: Arc<LocalLibrary>,
         manifest: Arc<OwnedManifestStore>,
         webdav: Option<Arc<WebDavStore>>,
+        device_session: Arc<super::hg_signer::PlaybackDeviceSession>,
     ) -> Self {
         let mut providers: Vec<Box<dyn ContentProvider>> = vec![
             Box::new(LocalDemoProvider),
             Box::new(LocalLibraryProvider::new(library)),
             Box::new(OwnedManifestProvider::new(manifest)),
-            Box::new(HongGuoRealProvider::new()),
+            Box::new(HongGuoRealProvider::with_device_session(device_session)),
         ];
         if let Some(webdav) = webdav {
             providers.push(Box::new(WebDavProvider::new(webdav)));
@@ -443,6 +464,21 @@ impl CatalogService {
             return Ok(());
         }
         provider.preload_series(local_id)
+    }
+
+    pub fn preload_episode(&self, series_id: &str, episode_id: &str) -> Result<(), String> {
+        let (source, local_id) = split_series_id(series_id)?;
+        if episode_id.is_empty()
+            || episode_id.len() > MAX_ID_BYTES
+            || episode_id.chars().any(char::is_control)
+        {
+            return Ok(());
+        }
+        let provider = self.provider(source)?;
+        if !provider.supports_play() {
+            return Ok(());
+        }
+        provider.preload_episode(local_id, episode_id)
     }
 
     pub fn episode_qualities(

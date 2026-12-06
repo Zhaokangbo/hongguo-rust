@@ -238,6 +238,11 @@ pub trait ContentProvider: Send + Sync {
     fn preload_series(&self, _series_id: &str) -> Result<(), String> {
         Ok(())
     }
+
+    /// Best-effort background warm-up when the episode video ID is already known (e.g. `first_vid`).
+    fn preload_episode(&self, _series_id: &str, _episode_id: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 #[derive(Default)]
